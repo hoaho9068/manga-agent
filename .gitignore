@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+explore_output/
+cache/
+logs/
+tests/results_*.jsonl
