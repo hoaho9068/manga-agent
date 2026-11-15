@@ -10,6 +10,8 @@ what MangaDex actually supports and drops anything invalid (with a warning).
 This runs BEFORE the agent, so the agent cannot quietly loosen the rules.
 """
 
+import re
+
 import mangadex
 from llm import parse_json
 from tools import VALID_STATUSES
@@ -49,8 +51,65 @@ def extract_constraints(request, llm):
     reply = llm.chat([{"role": "user", "content": prompt}], json_mode=True)
     parsed = parse_json(reply.get("content"))
     if not isinstance(parsed, dict):
-        return {}, ["could not read constraints from the model's reply; running with none"]
-    return validate(parsed)
+        constraints, warnings = {}, ["could not read constraints from the model's reply"]
+    else:
+        constraints, warnings = validate(parsed)
+    return add_named_tags(request, constraints, warnings)
+
+
+# ---------------------------------------------------------------- code check on tags
+# Found on the development benchmark: qwen2.5:7b often dropped the main genre
+# ("historical manga" -> no Historical tag), and the verifier then enforced the
+# incomplete constraints. Tag names are a fixed list, so plain code can find them.
+
+NEGATIONS = {"no", "without", "not", "avoid", "except", "minus", "zero", "non"}
+NEGATION_WINDOW = 3  # a negation word up to 3 words before the tag negates it
+
+
+def _words(text):
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def tag_mentions(request):
+    """{tag: negated} for every MangaDex tag named in the request.
+    Matches whole words, plus the singular of a plural tag ("zombie" -> Zombies)."""
+    words = _words(request)
+    mentions = {}
+    for name, group in mangadex.tag_groups().items():
+        if group == "format":  # "Long Strip", "Oneshot"... describe layout, not content
+            continue
+        tag = _words(name)
+        forms = {tuple(tag)}
+        if tag[-1].endswith("s"):
+            forms.add(tuple(tag[:-1] + [tag[-1][:-1]]))
+        for i in range(len(words)):
+            if any(tuple(words[i:i + len(form)]) == form for form in forms):
+                negated = any(w in NEGATIONS for w in words[max(0, i - NEGATION_WINDOW):i])
+                mentions[name] = mentions.get(name, False) or negated
+    return mentions
+
+
+def add_named_tags(request, constraints, warnings):
+    """Make include/exclude tags agree with the tags the request names.
+    Known limitation: a title containing a tag word ("something like Monster")
+    also counts as naming the tag; the warning makes that visible."""
+    include = list(constraints.get("include_tags", []))
+    exclude = list(constraints.get("exclude_tags", []))
+    for tag, negated in tag_mentions(request).items():
+        right, wrong = (exclude, include) if negated else (include, exclude)
+        if tag in wrong:
+            wrong.remove(tag)
+            right.append(tag)
+            warnings.append(f"moved {tag!r} to {'exclude' if negated else 'include'}_tags (request text)")
+        elif tag not in right:
+            right.append(tag)
+            warnings.append(f"added {tag!r} to {'exclude' if negated else 'include'}_tags (named in the request)")
+    constraints = {k: v for k, v in constraints.items() if k not in ("include_tags", "exclude_tags")}
+    if include:
+        constraints["include_tags"] = include
+    if exclude:
+        constraints["exclude_tags"] = exclude
+    return constraints, warnings
 
 
 def validate(raw):

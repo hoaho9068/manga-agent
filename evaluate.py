@@ -34,7 +34,7 @@ import mangadex
 import titles
 from agent import run_agent
 from baseline import run_baseline
-from llm import make_llm
+from llm import LLMError, make_llm
 from run_log import RunLogger
 from taste_profile import load_reading_list
 from verify import lookup
@@ -191,7 +191,13 @@ def main():
             if system == "fake":
                 output = run_fake(hidden, visible, args.k)
             else:
-                output = run_system(system, visible, llm, args.k, logger)
+                try:
+                    output = run_system(system, visible, llm, args.k, logger)
+                except LLMError as error:
+                    # Not written to the results file, so the next run retries it.
+                    logger.event("run_failed", error=str(error))
+                    print(f"seed {seed} {system}: FAILED ({error}); will retry on the next run")
+                    continue
             result = {"seed": seed, "system": system, "model": model, "k": args.k,
                       "n_hide": args.hide, "hidden": [h["title"] for h in hidden],
                       "stop_reason": output["stop_reason"], "steps": output["steps"],

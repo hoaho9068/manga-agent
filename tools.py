@@ -132,7 +132,8 @@ class Toolbox:
         return None
 
     def search_by_filters(self, include_tags=None, exclude_tags=None, status=None,
-                          original_language=None, sort="follows", limit=10, offset=0):
+                          original_language=None, sort="follows", limit=10, offset=0,
+                          max_chapters=None):
         include_tags, exclude_tags = _as_list(include_tags), _as_list(exclude_tags)
         statuses, languages = _as_list(status), _as_list(original_language)
 
@@ -160,6 +161,14 @@ class Toolbox:
             **SORT_ORDERS[sort],
         }
         result = self._search(params)
+        if max_chapters is not None:
+            # MangaDex cannot filter by length, so drop results KNOWN to be too long.
+            # Unknown lengths stay; the verifier checks them against AniList later.
+            limit_ch = float(max_chapters)
+            kept = [r for r in result["results"]
+                    if verify.chapter_count(r) is None or verify.chapter_count(r) <= limit_ch]
+            result["too_long_hidden"] = len(result["results"]) - len(kept)
+            result["results"] = kept
         if result["total_matches"] == 0 and include_tags:
             result["hint"] = "No series has all of these include_tags. Remove one or more and search again."
         return result
@@ -237,6 +246,8 @@ TOOL_SCHEMAS = [
                              "description": "follows = popular, rating = best rated, latest = recently updated"},
                     "limit": {"type": "integer", "description": "Max results (default 10, max 15)"},
                     "offset": {"type": "integer", "description": "Skip this many results to see more"},
+                    "max_chapters": {"type": "integer",
+                                     "description": "Hide series known to have more chapters than this"},
                 },
             },
         },

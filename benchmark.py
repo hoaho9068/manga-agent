@@ -17,6 +17,10 @@ Each pick is classified as exactly one of:
   duplicate     - same series as an earlier pick
 satisfied_rate = satisfied / k, so returning fewer than k picks also costs.
 
+Two request sets: benchmark/requests.json is the DEVELOPMENT set (problems were
+found and fixed on it); benchmark/requests_test.json is HELD OUT (written before
+the extraction fix, never used for tuning). Report the held-out numbers.
+
 Run:  .venv\\Scripts\\python benchmark.py --check                 (are all requests satisfiable?)
       .venv\\Scripts\\python benchmark.py --systems baseline agent --k 5
 """
@@ -33,7 +37,7 @@ from agent import run_agent
 from baseline import run_baseline
 from constraints import extract_constraints
 from evaluate import resolve
-from llm import make_llm
+from llm import LLMError, make_llm
 from run_log import RunLogger
 from taste_profile import load_reading_list
 from tools import Toolbox
@@ -159,11 +163,13 @@ def main():
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--only", nargs="+", help="request ids to run, e.g. r01 r02")
     parser.add_argument("--reading-list", default="reading_list.json")
+    parser.add_argument("--requests", default=str(REQUESTS_PATH),
+                        help="benchmark/requests.json (development) or benchmark/requests_test.json (held out)")
     parser.add_argument("--results", default=str(RESULTS_PATH))
     parser.add_argument("--check", action="store_true", help="only check every request is satisfiable")
     args = parser.parse_args()
 
-    requests = json.loads(REQUESTS_PATH.read_text(encoding="utf-8"))
+    requests = json.loads(Path(args.requests).read_text(encoding="utf-8"))
     if args.only:
         requests = [r for r in requests if r["id"] in args.only]
     entries = load_reading_list(args.reading_list)
@@ -186,7 +192,13 @@ def main():
                 print(f"{item['id']} {system}: already done, skipping")
                 continue
             logger = RunLogger(run_id=f"bench-{item['id']}-{system}-{int(time.time())}")
-            picks, extra = run_system(system, item, entries, llm, args.k, logger)
+            try:
+                picks, extra = run_system(system, item, entries, llm, args.k, logger)
+            except LLMError as error:
+                # Not written to the results file, so the next run retries it.
+                logger.event("run_failed", error=str(error))
+                print(f"{item['id']} {system}: FAILED ({error}); will retry on the next run")
+                continue
             result = {"request_id": item["id"], "system": system, "model": llm.model, "k": args.k,
                       "request": item["request"], "gold": item["gold"], "log": str(logger.path),
                       **extra, **score(picks, item["gold"], entries, args.k)}

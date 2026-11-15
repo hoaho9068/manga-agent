@@ -1,6 +1,8 @@
 # Project Notes: Grounded Manga/Manhwa Recommendation Agent
 
 > Handoff file. Paste or @-mention this at the start of a new chat or coding session so the assistant has the context. Update the "Progress log" as you go. Anything marked (verify) has not been confirmed yet.
+>
+> **See also `SESSION_HISTORY.md`**: what the Oct 18 - Nov 15 sessions built, decisions and reasons, results, repo state, and open items.
 
 ## How I want help (for any AI assistant)
 - I am an undergrad. This is a graded course project with an in-person code review, so **I must be able to explain every line of my code.**
@@ -68,50 +70,49 @@ Known limitation to state honestly: a good recommendation that is not one of my 
 - Later: Ollama (pick model size by RAM: about 3B for 8 GB, about 7-8B for 16 GB), `rapidfuzz`, `openai` client, `sentence-transformers` if needed
 
 ## Open questions to answer from experiments
-1. Does MangaDex expose a chapter count, or only a "last chapter" field that is sometimes empty? (Affects "under N chapters" constraints.)
-2. Do 5 titles from my reading list resolve to the right entry when searched by English vs. romanized names?
-3. How much text does one entry return, and which few fields will I show the model?
-4. What does my local model actually do when asked for 10 lesser-known manhwa? Look up each title on MangaDex and count fakes and wrong details.
-5. How many series have I rated? (Decides how solid the results can be.)
-6. My RAM and OS (decides the Ollama model).
+1. ~~Does MangaDex expose a chapter count, or only a "last chapter" field that is sometimes empty?~~ **Answered:** only `lastChapter` (string). It can be a number-as-string ("200"), an empty string (""), or JSON `null`. There is no dedicated chapter-count field, and `lastVolume` has the same string/empty/null pattern. Any "under N chapters" constraint has to treat empty/null as "unknown," not zero.
+2. ~~Do 5 titles from my reading list resolve to the right entry when searched by English vs. romanized names?~~ **Answered (important):** searching the well-known English alt title ("Solo Leveling") found the right entry in the top 3. Searching MangaDex's own primary romanized title for that same series ("Na Honjaman Level-Up") returned **three completely unrelated results**, with no sign of Solo Leveling at all. MangaDex's `title` search is not a reliable substring/exact match — it's some kind of relevance ranking that can miss the obvious answer. Implication: `search_title` cannot just return the #1 result and trust it. It should return several candidates (title + id) and either let the agent pick, or use `rapidfuzz` client-side to re-rank candidates against the query before deciding there's no match. This is now a concrete justification for the `rapidfuzz` dependency, not just a "might need it later."
+3. ~~How much text does one entry return, and which few fields will I show the model?~~ **Answered:** `/manga/{id}` returns descriptions and alt titles in 20-30+ languages plus a big `links`/`relationships` block - most of it useless for the agent. Plan to show the model only: title (prefer `en`, fall back to first available), `description.en` (fall back to first available), `tags` (name + group), `status`, `year`, `lastChapter`/`lastVolume`. Everything else gets dropped before it reaches the LLM, both for token budget and to reduce hallucination surface.
+   - Tag taxonomy (`GET /manga/tag`): 77 tags total, grouped into `genre`, `theme`, `format`, `content`. `search_by_filters` will need a name→id lookup table built from this endpoint (cache it, don't refetch every call).
+4. What does my local model actually do when asked for 10 lesser-known manhwa? Look up each title on MangaDex and count fakes and wrong details. (Still open — needs Ollama installed first.)
+5. How many series have I rated? (Decides how solid the results can be.) **Still open — need this from you.**
+6. ~~My RAM and OS.~~ **Answered:** Windows 11, ~16 GB RAM. Per the setup guidance in this file, that puts us in the 7-8B Ollama model range (e.g. `qwen2.5:7b`, `llama3.1:8b`), not the 3B tier.
 
 ## Build order
-1. Setup, first MangaDex calls (search, inspect an entry, tag filter)
-2. Reading list as JSON with MangaDex IDs
-3. Plain-LLM baseline and the hide-and-score script (test the script with fake recommendations first)
-4. Tool functions with caching, retry, logging
-5. Agent loop (step cap, structured output, retry on malformed output)
-6. Taste profile, then verification, then critic (if time)
-7. Run the evaluation, build the table and plot
-8. Demo, presentation, code review prep (keep a pre-cached or recorded run as a backup for the live demo)
+1. ~~Setup, first MangaDex calls (search, inspect an entry, tag filter)~~ **Done.** `explore.py`, `explore_search.py`.
+2. Reading list as JSON with MangaDex IDs — **schema + validating loader done** (`reading_list.py`, `data/reading_list.example.json`); **blocked on my real rated list** (`data/reading_list.json` doesn't exist yet).
+3. Plain-LLM baseline and the hide-and-score script — **scoring half done and tested** (`evaluation.py`: `hide_favorites`, `hit_rate_at_k`, tested against fake data). Baseline LLM call itself **not started**; also blocked on the real reading list to run meaningfully.
+4. ~~Tool functions with caching, retry, logging~~ **Done.** `mangadex_tools.py`: `search_title`, `get_details`, `search_by_filters`.
+5. Agent loop (step cap, structured output, retry on malformed output) — **not started, on purpose.** This is the part I'm writing myself; assistant's role here is pairing/tutoring, not authoring it.
+6. Taste profile, then verification, then critic (if time) — not started.
+7. Run the evaluation, build the table and plot — not started.
+8. Demo, presentation, code review prep (keep a pre-cached or recorded run as a backup for the live demo) — not started.
+
+## Current project layout
+```
+manga-agent/
+  explore.py                    # first MangaDex calls (search, get_details)
+  explore_search.py             # title-search reliability + tag taxonomy probe
+  mangadex_tools.py             # real tool layer: search_title, get_details, search_by_filters
+                                 #   (shared caching/retry/logging via _get())
+  reading_list.py                # schema + validating loader for the rated list
+  evaluation.py                  # hide_favorites, hit_rate_at_k (hide-and-recover scoring)
+  data/reading_list.example.json # template; real data/reading_list.json not created yet
+  .cache/, logs/                 # gitignored: cached API responses, tool-call JSON logs
+  NOTES.md                       # this file
+```
+Git repo initialized locally (not pushed anywhere). 4 commits so far, one per logical piece of work.
+
+## Where we left off / next session
+Just finished the tool layer. Immediate fork in the road, unresolved:
+- **Option A:** pair on the agent loop (step 5) now — I write it, assistant helps design the tool-calling protocol/step cap and explains tradeoffs, doesn't author the loop.
+- **Option B:** set up Ollama first (targeting a 7-8B model per the RAM check) so there's a model to actually call once the loop exists.
+Also still waiting on: my real rated reading list (see build order step 2) — I said "not ready yet" when asked, so that's on me to bring next time.
 
 ## Progress log
-- Sep 21: Proposal submitted.
-- Oct 18: Environment set up (.venv, requests). `explore_mangadex.py` ran search, full-entry dump, and tag/status filter. Findings:
-  - No API key needed for catalog reads.
-  - Title search ranks sequels/doujinshi above the original ("Solo Leveling" returned *Ragnarok* first), so `search_title` must return several candidates.
-  - English name is sometimes only in `altTitles`; main title may be romanized (`ko-ro`).
-  - Open Q1 answered: no chapter-count field. `lastChapter` is a string, empty for most ongoing/hiatus series, can be "222.5". `/manga/{id}/aggregate` only counts chapters uploaded to MangaDex (Solo Leveling: 25 of 200), so it is not used. Empty `lastChapter` = length unknown; the verifier treats it as "can't confirm".
-  - Open Q3 answered: `mangadex.py` `summarize_manga()` keeps id, title, alt titles (en + romanized), status, year, language, last_chapter, genre/theme/content tags, English description cut to 300 chars.
-- Oct 18 (later): Built full pipeline (build steps 2-6 code). All 8 tests pass without an LLM (`pytest`). See README for the file map.
-  - Machine: Windows 11, 16 GB RAM, RTX 4060 laptop (8 GB VRAM) -> 7-8B model via Ollama (open Q6). Ollama not installed yet.
-  - Design decisions to be able to explain:
-    - The agent stops by calling `submit_recommendations`; verification runs inside that call, rejections go back as tool results. Accepted picks persist across submissions.
-    - Constraints are extracted (1 LLM call) and validated BEFORE the agent runs, so the agent can't loosen them.
-    - Search tools hide already-read titles and exclude Doujinshi (it's a MangaDex tag).
-    - Eval: profile is rebuilt from the VISIBLE list only, so hidden favorites don't leak.
-    - One title-matching rule (`titles.py`) for both "already read" and "hit". Loose match drops (...) so "X (Book Version)" = X; ID lookup prefers strict main-title match first.
-    - Found while testing: MangaDex default search order buried "Monster" (Urasawa) behind "...Monster Girls" titles; all lookups now use `order[relevance]` via one shared `find_series`.
-    - Scorer verified with the `fake` system: expected 0.40/0.33/0.33 on all 5 seeds.
-  - `tests/sample_reading_list.csv` has MADE-UP ratings for testing only.
-- Oct 19: Got a free Claude API key. Added `ClaudeLLM` in `llm.py` (official `anthropic` SDK), selected with `LLM_PROVIDER=claude`; default `claude-opus-5-5`, effort `medium`. It translates the agent's OpenAI-style messages to Claude's format and back, and replays Claude's original content blocks (incl. thinking blocks) unchanged on later turns, which the API requires. No temperature/seed on Claude (rejected); reproducibility comes from the response cache. Plan: report Claude as an extra model row next to the local model, not a replacement for it. 12 tests pass.
-- Oct 19: Ollama 0.40.5 + qwen2.5:7b installed (fully on GPU, ~3 s/call). Context length must be set in the Ollama app's Settings (16k); the app ignores the OLLAMA_CONTEXT_LENGTH env var. First local run exposed two tool-design problems for small models: qwen passed all 8 liked tags as include_tags (AND -> 0 results), and the baseline repeated titles. Fixes: max 3 include_tags + hint on empty results; duplicate_rate metric.
-- Oct 19-20: Extensions for "prove it's different":
-  - `anilist.py`: second data source joined by the AniList id in MangaDex links. Adds official reading sites per language, chapter totals (fills empty lastChapter), reader recommendations. Rate limit 30/min -> 2.1 s delay + cache.
-  - Availability is a field of get_details (not a new tool, to keep 5 tools). Verifier enforces `available_in` and `read_on`; site names match exactly ("Naver Webtoon" != "WEBTOON"). Verifier now separates violated from unknown.
-  - `get_similar(series)`: AniList recommendations mapped back to MangaDex; a match only counts if the MangaDex entry links back to the same AniList id. Accepts titles from the reading list.
-  - Found: titles are ambiguous ("Monster" = 3 MangaDex series). `find_series` returns "ambiguous" and build_reading_list lists candidates.
-  - `benchmark.py` + `benchmark/requests.json`: 25 constrained requests with hand-written gold constraints; picks classified satisfied / violated / unverifiable / nonexistent / already_read / duplicate. All 25 checked satisfiable (k=5) against my list (r03 changed to Korean fantasy on WEBTOON).
-  - `prices.py`: optional Vol. 1 ebook price via Google Books (needs free key). Informational only, not a constraint, because coverage is incomplete.
-- Oct 20: Real reading list: 39 series, 18 rated 9+. Pinned ids for Overgeared (Team Argo), Villains Are Destined to Die, The Fragrant Flower Blooms with Dignity. Ratings are compressed (mean ~8.3), so tag weights are weak (max +0.5); get_similar matters more than tags.
-- Next: local benchmark run (running); hide-and-recover on my list (5 seeds, local); decide Claude budget for final runs; results table + plot; check course policy on AI-use disclosure and paid models.
+- 2026-09-20: Project folder created, venv set up with `requests`. `explore.py` written (search + get_details against MangaDex, confirmed via Solo Leveling). Git repo initialized. Added `explore_search.py` to check title-search reliability and pull the tag taxonomy — found that MangaDex title search can miss obvious matches when queried by its own primary title (see open question 2). RAM/OS confirmed (16 GB, Windows 11) -> targeting a 7-8B Ollama model.
+- 2026-09-20: Added `reading_list.py` (schema + loader with validation) and `data/reading_list.example.json` as a template — waiting on my real rated list. Installed `rapidfuzz` (justified by the title-search finding above) and wrote `evaluation.py` with `hide_favorites` and `hit_rate_at_k`, tested against fake data. `hit_rate_at_k` currently matches on recorded title only, not MangaDex ID/alt titles yet — needs `search_title` (build order step 4) to do that properly.
+- 2026-09-20: Wrote the real tool layer, `mangadex_tools.py`: `search_title`, `get_details`, `search_by_filters`, all going through a shared `_get()` with file caching, retry-with-backoff, a small delay between live calls, and JSON-lines logging to `logs/tool_calls.jsonl`. Two nuances found while smoke-testing:
+  - rapidfuzz re-ranking in `search_title` isn't a full fix for the MangaDex ranking problem — searching "Solo Leveling" now puts the real series in the top 2, but ranks the spin-off "Solo Leveling: Arise" #1 because it textually contains the query. Ambiguity between a series and its sequels/spin-offs needs more than string similarity (e.g. surfacing multiple candidates instead of auto-picking one, or using the `relationships` field). Worth mentioning honestly in the write-up.
+  - `search_by_filters` has no explicit `order[...]` param yet, so MangaDex's default ordering can surface obscure/low-quality matches for a tag combination. Might want `order[followedCount]=desc` or similar later — not fixed yet, flagging as a follow-up rather than solving it silently.
+  - Tool layer now matches NOTES.md's step 4 (caching, retry, logging). Agent loop (step 5) is intentionally left for the user to write.

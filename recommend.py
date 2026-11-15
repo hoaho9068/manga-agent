@@ -54,16 +54,26 @@ def main():
     print(f"\n{len(result['picks'])} recommendations ({result['stop_reason']}, "
           f"{result['steps']} steps, log: {logger.path})\n")
     for i, pick in enumerate(result["picks"], 1):
-        print(f"{i}. {pick['title']}\n   https://mangadex.org/title/{pick['id']}\n   {pick['reason']}")
-        details = lookup(pick["id"], with_anilist=True)
-        if details and details["read_online"]:
-            print(f"   read officially: {', '.join(details['read_online'][:3])}")
-        price = prices.price_check(pick["title"])
+        facts = pick_facts(pick, args.budget, logger)
+        print(f"{i}. {pick['title']}\n   {facts['url']}\n   {pick['reason']}")
+        if facts["details"] and facts["details"]["read_online"]:
+            print(f"   read officially: {', '.join(facts['details']['read_online'][:3])}")
+        print(f"   {facts['price_line']}\n")
+
+
+def pick_facts(pick, budget=None, logger=None):
+    """Facts about one verified pick, added by code (not the model).
+    Shared by this CLI and the web app (app.py)."""
+    details = lookup(pick["id"], with_anilist=True)
+    price = prices.price_check(pick["title"])
+    if logger:
         logger.event("price", id=pick["id"], title=pick["title"], result=price)
-        line = prices.describe(price)
-        if args.budget is not None and price["status"] == "ok" and price["offer"]["price"] > args.budget:
-            line += f"  <- over your {args.budget:.2f} budget"
-        print(f"   {line}\n")
+    line = prices.describe(price)
+    over_budget = budget is not None and price["status"] == "ok" and price["offer"]["price"] > budget
+    if over_budget:
+        line += f"  <- over your {budget:.2f} budget"
+    return {"url": f"https://mangadex.org/title/{pick['id']}", "details": details,
+            "price": price, "price_line": line, "over_budget": over_budget}
 
 
 if __name__ == "__main__":

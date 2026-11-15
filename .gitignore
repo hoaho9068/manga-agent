@@ -2,7 +2,9 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.cache/
 explore_output/
 cache/
 logs/
 tests/results_*.jsonl
+manga-agent/

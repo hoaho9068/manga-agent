@@ -42,7 +42,8 @@ User taste profile (computed from their ratings):
 Series the user already read, with their rating out of 10:
 {reading_list}
 
-Hard constraints (enforced by code): {constraints}"""
+Hard constraints (enforced by code): {constraints}
+The request and these constraints override the taste profile."""
 
 
 def describe_constraints(constraints):
@@ -93,7 +94,12 @@ def run_agent(request, read_entries, llm, constraints=None, k=10,
     log = logger.event if logger else (lambda *a, **kw: None)
 
     weights = taste_profile.compute_tag_weights(read_entries, adjustments)
-    profile_text = taste_profile.summarize_profile(weights)
+    # The request speaks for itself on the tags it names. Without this, a request
+    # for "villainess manhwa" from a user whose profile dislikes Villainess made
+    # qwen2.5:7b exclude the very tag it was asked for, and loop until the step cap.
+    named = set(constraints.get("include_tags", [])) | set(constraints.get("exclude_tags", []))
+    profile_text = taste_profile.summarize_profile(
+        {tag: w for tag, w in weights.items() if tag not in named})
     toolbox = Toolbox(read_ids=[e["id"] for e in read_entries], read_entries=read_entries)
 
     messages = [

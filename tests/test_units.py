@@ -66,3 +66,54 @@ def test_too_many_include_tags_is_rejected_with_advice():
     result = Toolbox(read_ids=[]).run("search_by_filters",
                                       {"include_tags": ["Magic", "Fantasy", "Survival", "Adventure"]})
     assert "at most 3" in result["error"]
+
+
+def test_max_chapters_hides_known_long_series(monkeypatch):
+    from tools import Toolbox
+    fake = {"total_matches": 3, "already_read_hidden": 0, "results": [
+        {"title": "Long", "last_chapter": "500"}, {"title": "Short", "last_chapter": "40"},
+        {"title": "Unknown", "last_chapter": None}]}
+    toolbox = Toolbox(read_ids=[])
+    monkeypatch.setattr(toolbox, "_search", lambda params: dict(fake, results=list(fake["results"])))
+    result = toolbox.search_by_filters(include_tags=["Comedy"], max_chapters=60)
+    assert [r["title"] for r in result["results"]] == ["Short", "Unknown"]
+    assert result["too_long_hidden"] == 1
+
+
+def test_request_tags_are_removed_from_profile_text():
+    from agent import run_agent
+    seen = {}
+
+    class OneShot:  # captures the system prompt, then stops the loop
+        model = "fake"
+        def chat(self, messages, tools=None, json_mode=False):
+            seen["system"] = messages[0]["content"]
+            return {"role": "assistant", "content": "done"}
+
+    entries = [{"id": "a", "title": "A", "tags": ["Villainess"], "rating": 2},
+               {"id": "b", "title": "B", "tags": ["Action"], "rating": 10}]
+    run_agent("villainess please", entries, OneShot(), constraints={"include_tags": ["Villainess"]},
+              k=1, use_critic=False)
+    profile_lines = [l for l in seen["system"].splitlines() if l.startswith(("Liked", "Disliked"))]
+    assert "Villainess" not in " ".join(profile_lines)
+    assert "override the taste profile" in seen["system"]
+
+
+def test_tag_mentions_finds_genres_plurals_and_negations():
+    from constraints import tag_mentions
+    assert tag_mentions("A completed Japanese historical manga, no romance.") == \
+        {"Historical": False, "Romance": True}
+    assert tag_mentions("A completed zombie series with no sexual violence.") == \
+        {"Zombies": False, "Sexual Violence": True}
+    assert tag_mentions("Korean manhwa without harem or gore") == {"Harem": True, "Gore": True}
+    assert "Magic" not in tag_mentions("a magical girls story")  # whole words only
+
+
+def test_add_named_tags_fills_gaps_and_fixes_sides():
+    from constraints import add_named_tags
+    constraints, warnings = add_named_tags(
+        "A completed supernatural manga with no romance",
+        {"include_tags": ["Romance"], "status": ["completed"]}, [])
+    assert constraints == {"status": ["completed"], "include_tags": ["Supernatural"],
+                           "exclude_tags": ["Romance"]}
+    assert len(warnings) == 2  # one move, one addition

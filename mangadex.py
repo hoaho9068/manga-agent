@@ -110,6 +110,12 @@ def tag_ids():
     return _tag_ids
 
 
+def tag_groups():
+    """{tag name: group} where group is genre, theme, content, or format."""
+    data = get("/manga/tag")
+    return {t["attributes"]["name"]["en"]: t["attributes"]["group"] for t in data["data"]}
+
+
 def resolve_tags(names):
     """Map tag names to IDs case-insensitively. Returns (ids, unknown_names)."""
     lookup = {name.lower(): tag_id for name, tag_id in tag_ids().items()}

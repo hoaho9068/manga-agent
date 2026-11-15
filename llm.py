@@ -33,6 +33,10 @@ import requests
 
 CACHE_DIR = Path("cache") / "llm"
 MAX_RETRIES = 3
+# Cap on reply length for the OpenAI-compatible path. Without it, qwen2.5:7b once
+# got stuck repeating itself and hit the 300 s timeout three times in a row.
+# Agent replies are short tool calls, so 2048 tokens never cuts off a normal reply.
+MAX_TOKENS = 2048
 
 log = logging.getLogger("llm")
 
@@ -89,11 +93,11 @@ class LLM(CachedChat):
         self.use_cache = use_cache
 
     def settings(self):
-        return {"temperature": self.temperature, "seed": self.seed}
+        return {"temperature": self.temperature, "seed": self.seed, "max_tokens": MAX_TOKENS}
 
     def _send(self, messages, tools, json_mode):
         body = {"model": self.model, "messages": messages,
-                "temperature": self.temperature, "seed": self.seed}
+                "temperature": self.temperature, "seed": self.seed, "max_tokens": MAX_TOKENS}
         if tools:
             body["tools"] = tools
         if json_mode:

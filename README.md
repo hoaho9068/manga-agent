@@ -37,7 +37,9 @@ feedback.py ──(ratings, free text)──> reading_list.json / profile.json
 | `evaluate.py` | Hide-and-recover evaluation, resumable |
 | `build_reading_list.py` | CSV of ratings → `reading_list.json` with MangaDex ids |
 | `feedback.py` | Rate a series or give free-text feedback |
-| `recommend.py` | Demo entry point |
+| `recommend.py` | Command-line entry point; `pick_facts()` adds where-to-read and price to each verified pick |
+| `make_figures.py` | PNG figures + printed tables from `results/` for the report and slides |
+| `app.py` | Streamlit web demo: live trace of tool calls, verifier rejections and critic, then pick cards; benchmark results tab |
 
 ## Setup (Windows)
 
@@ -74,7 +76,9 @@ model, so Ollama and Claude runs show up as separate rows in the evaluation tabl
 # 1. Write reading_list.csv (title,rating[,mangadex_id]) then:
 .venv\Scripts\python build_reading_list.py
 
-# 2. Recommend
+# 2. Recommend (web demo: live agent trace + pick cards, opens http://localhost:8501)
+.venv\Scripts\streamlit run app.py
+# or in the terminal:
 .venv\Scripts\python recommend.py "completed manhwa under 150 chapters, no romance"
 
 # 3. Feedback
@@ -88,6 +92,9 @@ model, so Ollama and Claude runs show up as separate rows in the evaluation tabl
 # 5. Constrained-request benchmark
 .venv\Scripts\python benchmark.py --check                       # every request satisfiable?
 .venv\Scripts\python benchmark.py --systems baseline agent --k 5
+
+# 6. Figures for the report/slides (from the results files)
+.venv\Scripts\python make_figures.py
 
 # Optional price check: free key from Google Cloud ("Books API")
 $env:GOOGLE_BOOKS_API_KEY = "..."
