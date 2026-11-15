@@ -114,8 +114,11 @@ def chapter_count(summary):
         return float(total) if total else None
 
 
-def verify_picks(picks, read_entries, constraints):
+def verify_picks(picks, read_entries, constraints, earlier=()):
     """Check every pick.
+
+    `earlier` holds the summaries of picks accepted in earlier submissions, so a
+    duplicate is caught across rounds too.
 
     Returns (accepted, rejected):
       accepted: list of {"summary": ..., "reason": ...} for picks that passed
@@ -123,7 +126,8 @@ def verify_picks(picks, read_entries, constraints):
     """
     read_ids = {entry["id"] for entry in read_entries}
     with_anilist = needs_anilist(constraints)
-    accepted, rejected, seen_ids = [], [], set()
+    accepted, rejected = [], []
+    kept = list(earlier)  # summaries of every pick accepted so far
 
     for pick in picks:
         manga_id = str(pick.get("id", "")).strip()
@@ -140,17 +144,25 @@ def verify_picks(picks, read_entries, constraints):
             errors.append(f"id {manga_id} is {summary['title']!r}, not {claimed_title!r}")
         if is_read(summary, read_ids, read_entries):
             errors.append("the user has already read this")
-        if summary["id"] in seen_ids:
-            errors.append("duplicate of another pick")
+        twin = next((other for other in kept if same_series(summary, other)), None)
+        if twin:
+            errors.append(f"duplicate of another pick ({twin['title']!r})")
         errors += constraint_errors(summary, constraints)
 
         if errors:
             rejected.append({"id": manga_id, "title": summary["title"], "errors": errors})
         else:
-            seen_ids.add(summary["id"])
+            kept.append(summary)
             accepted.append({"summary": summary, "reason": pick.get("reason", "")})
 
     return accepted, rejected
+
+
+def same_series(a, b):
+    """Same id, or matching titles. MangaDex lists some series more than once
+    ("Dragon Ball Super" and its "Digital Colored Comics" edition), and the
+    evaluation scorer counts those as one series, so the verifier must too."""
+    return a["id"] == b["id"] or titles.any_title_match(titles.all_names(a), titles.all_names(b))
 
 
 def is_read(summary, read_ids, read_entries):

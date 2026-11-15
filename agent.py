@@ -30,9 +30,17 @@ SYSTEM_PROMPT = """You are a manga/manhwa recommendation agent backed by the Man
 Rules:
 - Recommend exactly {k} series the user has NOT read.
 - Every pick must use a MangaDex id that appeared in one of your tool results. Never invent ids.
-- Work with tools: get_similar on the user's top-rated series to see what their readers also liked,
-  search_by_filters to build candidate pools from tags the user likes, search_title to look up a
-  specific series you have in mind, get_details for the synopsis, length, and where it can be read.
+- Work with tools:
+  1. Start with get_similar: pass 3-5 of the user's highest-rated series in ONE call. It returns what
+     readers of those series also liked. These are your best candidates, above all the ones
+     recommended for several series: pick from them first. Call it again with other highly rated
+     series if you need more.
+  2. search_by_filters builds more candidates by tags, status, or language. Use only 1-2 include
+     tags per search, and exclude only tags the request or the disliked tags name. Use it first
+     when the request names specific tags or other constraints.
+  3. search_title looks up a specific series you have in mind. get_details gives the synopsis,
+     length, and where it can be read, for up to 4 series per call. Results already list tags,
+     so call it only when you need those extra fields.
 - When you have {k} good candidates, call submit_recommendations. Code will verify every pick;
   rejected picks come back with the reason, and you then submit replacements for those only.
 
@@ -98,8 +106,9 @@ def run_agent(request, read_entries, llm, constraints=None, k=10,
     # for "villainess manhwa" from a user whose profile dislikes Villainess made
     # qwen2.5:7b exclude the very tag it was asked for, and loop until the step cap.
     named = set(constraints.get("include_tags", [])) | set(constraints.get("exclude_tags", []))
-    profile_text = taste_profile.summarize_profile(
-        {tag: w for tag, w in weights.items() if tag not in named})
+    weights = {tag: w for tag, w in weights.items() if tag not in named}
+    profile_text = taste_profile.summarize_profile(weights)
+    disliked_tags = [tag for tag, _ in taste_profile.liked_and_disliked(weights)[1]]
     toolbox = Toolbox(read_ids=[e["id"] for e in read_entries], read_entries=read_entries)
 
     messages = [
@@ -112,8 +121,9 @@ def run_agent(request, read_entries, llm, constraints=None, k=10,
         use_critic=use_critic, profile=profile_text)
 
     accepted = {}          # id -> {"summary", "reason"}; kept across submissions
+    dropped = {}           # id -> the critic's reason; a dropped pick stays dropped
     critic_done = not use_critic
-    nudges = 0
+    nudges = 0             # replies IN A ROW without a tool call
     stop_reason = "step_cap"
 
     for step in range(MAX_STEPS):
@@ -131,6 +141,9 @@ def run_agent(request, read_entries, llm, constraints=None, k=10,
                              "Please continue by calling a tool. When you have your picks, "
                              "call submit_recommendations."})
             continue
+        # Back on track. Only a model that is stuck (several such replies in a row)
+        # is stopped early; MAX_STEPS still bounds the whole run.
+        nudges = 0
 
         finished = False
         for call_id, name, args in calls:
@@ -138,8 +151,8 @@ def run_agent(request, read_entries, llm, constraints=None, k=10,
                 result = {"error": "arguments were not valid JSON. Send a JSON object."}
             elif name == "submit_recommendations":
                 result, finished, critic_done = _handle_submit(
-                    args, accepted, read_entries, constraints, k, critic_done,
-                    request, profile_text, llm, logger, log)
+                    args, accepted, dropped, read_entries, constraints, k, critic_done,
+                    request, profile_text, disliked_tags, llm, logger, log)
             else:
                 result = toolbox.run(name, args)
             log("tool", step=step, name=name, arguments=args, result=result)
@@ -163,8 +176,8 @@ def run_agent(request, read_entries, llm, constraints=None, k=10,
     return {"picks": picks, "stop_reason": stop_reason, "steps": step + 1}
 
 
-def _handle_submit(args, accepted, read_entries, constraints, k, critic_done,
-                   request, profile_text, llm, logger, log):
+def _handle_submit(args, accepted, dropped, read_entries, constraints, k, critic_done,
+                   request, profile_text, disliked_tags, llm, logger, log):
     """Verify submitted picks, optionally run the critic once.
     Returns (tool_result, finished, critic_done)."""
     picks = args.get("picks")
@@ -173,23 +186,30 @@ def _handle_submit(args, accepted, read_entries, constraints, k, critic_done,
 
     # The model often resubmits its whole list; skip picks accepted in an earlier round.
     new_picks = [p for p in picks if isinstance(p, dict) and p.get("id") not in accepted]
-    good, bad = verify_picks(new_picks, read_entries, constraints)
+    # A pick the critic dropped stays dropped. Before this, qwen2.5:7b resubmitted
+    # the same list after the critic dropped 7 of 10 picks, and all 10 were accepted.
+    repeats = [p for p in new_picks if p.get("id") in dropped]
+    new_picks = [p for p in new_picks if p.get("id") not in dropped]
+    good, bad = verify_picks(new_picks, read_entries, constraints,
+                             earlier=[a["summary"] for a in accepted.values()])
     for g in good:
         accepted[g["summary"]["id"]] = g
+    bad = bad + [{"id": p["id"], "title": p.get("title"), "errors": [dropped[p["id"]]]}
+                 for p in repeats]
     log("verify", accepted=[g["summary"]["id"] for g in good], rejected=bad)
 
     if len(accepted) >= k and not critic_done:
         critic_done = True
-        verdicts = critique(list(accepted.values()), request, profile_text, llm, logger)
-        dropped = []
+        verdicts = critique(list(accepted.values()), request, profile_text, llm, logger,
+                            disliked_tags=disliked_tags)
         for manga_id, verdict in verdicts.items():
             if verdict["keep"]:
                 accepted[manga_id]["reason"] = verdict["explanation"]
             else:
-                dropped.append({"id": manga_id, "title": accepted[manga_id]["summary"]["title"],
-                                "errors": [f"critic: {verdict['explanation']}"]})
+                dropped[manga_id] = f"critic: {verdict['explanation']}"
+                bad.append({"id": manga_id, "title": accepted[manga_id]["summary"]["title"],
+                            "errors": [dropped[manga_id]]})
                 del accepted[manga_id]
-        bad = bad + dropped
 
     if len(accepted) >= k:
         return {"status": "done", "accepted": len(accepted)}, True, critic_done

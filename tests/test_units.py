@@ -32,14 +32,44 @@ def test_unknown_length_cannot_pass_a_length_limit():
 
 
 def test_profile_weights():
-    entries = [{"tags": ["Action"], "rating": 10},
-               {"tags": ["Action"], "rating": 8},
-               {"tags": ["Romance"], "rating": 3}]
+    entries = ([{"tags": ["Action"], "rating": r} for r in (10, 9, 8)]
+               + [{"tags": ["Romance"], "rating": 3}] * 3)
     weights = taste_profile.compute_tag_weights(entries)
     assert weights["Action"] > 0 > weights["Romance"]
     # Manual adjustments are added on top of the computed weights.
     adjusted = taste_profile.compute_tag_weights(entries, {"Romance": 5})
     assert adjusted["Romance"] == weights["Romance"] + 5
+
+
+def test_rare_tags_get_no_weight():
+    """One 10/10 series must not turn its rare tag into a 'liked' tag."""
+    entries = ([{"tags": ["Action"], "rating": 8}] * 3
+               + [{"tags": ["Action", "Gyaru"], "rating": 10}])
+    weights = taste_profile.compute_tag_weights(entries)
+    assert "Action" in weights and "Gyaru" not in weights   # Gyaru is on 1 series only
+    # Feedback the user typed in still counts, even for a rare tag.
+    assert taste_profile.compute_tag_weights(entries, {"Gyaru": 1.0})["Gyaru"] == 1.0
+
+
+def test_weak_weights_are_not_shown():
+    """Weights near 0 are noise; the agent hard-excludes anything listed as disliked."""
+    text = taste_profile.summarize_profile(
+        {"Action": 0.6, "Comedy": 0.2, "Magic": -0.14, "Psychological": -0.5})
+    liked, disliked = text.split("\n")
+    assert "Action" in liked and "Comedy" not in liked
+    assert "Psychological" in disliked and "Magic" not in disliked
+
+
+def test_other_edition_of_an_accepted_pick_is_a_duplicate(monkeypatch):
+    import verify
+    series = {"a": {"id": "a", "title": "Dragon Ball Super", "alt_titles": [], "tags": []},
+              "b": {"id": "b", "title": "Dragon Ball Super - Digital Colored Comics",
+                    "alt_titles": ["Dragon Ball Super"], "tags": []}}
+    monkeypatch.setattr(verify, "lookup", lambda manga_id, with_anilist=False: series.get(manga_id))
+    # "a" was accepted in an earlier submission; "b" is the same series under another id.
+    good, bad = verify.verify_picks([{"id": "b", "title": "Dragon Ball Super"}], [], {},
+                                    earlier=[series["a"]])
+    assert good == [] and "duplicate of another pick" in bad[0]["errors"][0]
 
 
 def test_constraint_validation_drops_invalid_values():
@@ -53,8 +83,8 @@ def test_constraint_validation_drops_invalid_values():
 
 
 def test_content_warnings_are_never_liked():
-    entries = [{"tags": ["Action", "Sexual Violence"], "rating": 10},
-               {"tags": ["Romance", "Gore"], "rating": 2}]
+    entries = ([{"tags": ["Action", "Sexual Violence"], "rating": 10}] * 3
+               + [{"tags": ["Romance", "Gore"], "rating": 2}] * 3)
     text = taste_profile.summarize_profile(taste_profile.compute_tag_weights(entries))
     liked, disliked = text.split("\n")
     assert "Sexual Violence" not in liked and "Action" in liked

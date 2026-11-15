@@ -102,7 +102,8 @@ def test_critic_rejection_sends_agent_back_for_replacements():
         candidates = [json.loads(line) for line in messages[0]["content"].splitlines()
                       if line.startswith('{"id"')]
         return {"role": "assistant", "content": json.dumps({"verdicts": [
-            {"id": candidates[0]["id"], "keep": False, "explanation": "too much romance"},
+            {"id": candidates[0]["id"], "keep": False, "conflict_tags": ["Action"],
+             "explanation": "too much action"},
             {"id": candidates[1]["id"], "keep": True, "explanation": "grounded reason"}]})}
 
     def step_submit_replacement(messages):
@@ -111,10 +112,67 @@ def test_critic_rejection_sends_agent_back_for_replacements():
             {"id": r[5]["id"], "title": r[5]["title"], "reason": "replacement"}]})
 
     llm = ScriptedLLM([step_search, step_submit_two, step_critic, step_submit_replacement])
-    result = run_agent("action", READING_LIST, llm, k=2, use_critic=True)
+    # adjustments make Action a disliked tag, so the critic's evidence is real.
+    result = run_agent("action", READING_LIST, llm, k=2, use_critic=True, adjustments={"Action": -5})
 
     assert result["stop_reason"] == "done"
     assert [p["reason"] for p in result["picks"]] == ["grounded reason", "replacement"]
+
+
+def test_critic_needs_evidence_and_its_drops_stick():
+    def step_search(messages):
+        return tool_call("search_by_filters", {"include_tags": ["Action"], "limit": 10})
+
+    def step_submit_two(messages):
+        r = last_search_results(messages)
+        return tool_call("submit_recommendations", {"picks": [
+            {"id": r[i]["id"], "title": r[i]["title"], "reason": "fit"} for i in range(2)]})
+
+    def step_critic(messages):
+        candidates = [json.loads(line) for line in messages[0]["content"].splitlines()
+                      if line.startswith('{"id"')]
+        return {"role": "assistant", "content": json.dumps({"verdicts": [
+            # Real evidence: Action is disliked and this series has it. The drop stands.
+            {"id": candidates[0]["id"], "keep": False, "conflict_tags": ["Action"], "explanation": "x"},
+            # No evidence: the named tag is not on the series. The drop is overruled.
+            {"id": candidates[1]["id"], "keep": False, "conflict_tags": ["Not A Real Tag"],
+             "explanation": "has tags the user dislikes"}]})}
+
+    def step_resubmit_dropped(messages):
+        r = last_search_results(messages)
+        return tool_call("submit_recommendations", {"picks": [
+            {"id": r[0]["id"], "title": r[0]["title"], "reason": "again"}]})
+
+    def step_submit_replacement(messages):
+        r = last_search_results(messages)
+        return tool_call("submit_recommendations", {"picks": [
+            {"id": r[5]["id"], "title": r[5]["title"], "reason": "replacement"}]})
+
+    llm = ScriptedLLM([step_search, step_submit_two, step_critic,
+                       step_resubmit_dropped, step_submit_replacement])
+    result = run_agent("action", READING_LIST, llm, k=2, use_critic=True, adjustments={"Action": -5})
+
+    assert result["stop_reason"] == "done"
+    assert [p["reason"] for p in result["picks"]] == ["fit", "replacement"]  # overruled pick kept
+    # Resubmitting the dropped pick got the critic's reason back, not an acceptance.
+    feedback = json.loads(llm.calls[4][-1]["content"])
+    assert feedback["still_needed"] == 1
+    assert feedback["rejected"][0]["errors"] == ["critic: has disliked tag(s): Action"]
+
+
+def test_scattered_chatter_does_not_end_the_run():
+    """Only several replies IN A ROW without a tool call stop the agent."""
+    chatter = lambda messages: {"role": "assistant", "content": "Let me think."}
+    search = lambda messages: tool_call("search_by_filters", {"include_tags": ["Action"], "limit": 10})
+
+    def submit(messages):
+        r = last_search_results(messages)
+        return tool_call("submit_recommendations", {"picks": [
+            {"id": r[0]["id"], "title": r[0]["title"], "reason": "fit"}]})
+
+    llm = ScriptedLLM([chatter, search, chatter, search, chatter, search, chatter, submit])
+    result = run_agent("action", READING_LIST, llm, k=1, use_critic=False)
+    assert result["stop_reason"] == "done"   # 4 chatter replies in total, never 4 in a row
 
 
 def test_step_cap_stops_a_looping_model():

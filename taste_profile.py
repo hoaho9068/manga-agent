@@ -6,8 +6,11 @@ How a tag weight is computed:
 
 - Subtracting the mean means "rated higher/lower than you usually rate",
   so a harsh or generous rater gets the same profile shape.
-- SMOOTHING shrinks tags seen only once or twice toward 0, so one great
-  series does not make a rare tag look like a strong preference.
+- SMOOTHING shrinks tags seen only a few times toward 0.
+- MIN_SERIES: a tag on fewer than 3 rated series gets no weight at all.
+  Smoothing alone was not enough: on my list one 10/10 series gave Sci-Fi
+  and Military +0.30 each, above Action (+0.19, on 19 series), and the agent
+  then searched for those rare tags.
 
 Manual adjustments (from free-text feedback, see feedback.py) are stored
 separately and added on top, so recomputing from ratings never erases them.
@@ -24,6 +27,13 @@ from pathlib import Path
 READING_LIST_PATH = Path("reading_list.json")
 PROFILE_PATH = Path("profile.json")
 SMOOTHING = 2
+MIN_SERIES = 3  # a tag needs this many rated series before it counts as evidence
+# Weights closer to 0 than this are not shown as liked or disliked. With my
+# ratings (standard deviation 1.26) chance alone moves a weight by about 0.3,
+# and the agent treats "disliked" as a hard exclude: at the old cutoff of 0.1
+# it excluded Reincarnation (-0.24) and Magic (-0.14), tags on 12 and 14 of the
+# series I read, including several favorites.
+MIN_WEIGHT = 0.25
 TOP_N = 8  # how many liked / disliked tags to show the model
 
 # MangaDex's "content" tag group: content warnings, not genres. Liking Berserk
@@ -57,18 +67,25 @@ def compute_tag_weights(entries, adjustments=None):
         for tag in entry["tags"]:
             totals[tag] += entry["rating"] - mean
             counts[tag] += 1
-    weights = {tag: totals[tag] / (counts[tag] + SMOOTHING) for tag in totals}
+    weights = {tag: totals[tag] / (counts[tag] + SMOOTHING)
+               for tag in totals if counts[tag] >= MIN_SERIES}
 
     for tag, delta in (adjustments or {}).items():
         weights[tag] = weights.get(tag, 0.0) + delta
     return weights
 
 
+def liked_and_disliked(weights, top_n=TOP_N):
+    """Two lists of (tag, weight), strongest first: liked tags and disliked tags."""
+    ordered = sorted(weights.items(), key=lambda item: item[1], reverse=True)
+    liked = [(t, w) for t, w in ordered if w >= MIN_WEIGHT and t not in CONTENT_WARNING_TAGS][:top_n]
+    disliked = [(t, w) for t, w in reversed(ordered) if w <= -MIN_WEIGHT][:top_n]
+    return liked, disliked
+
+
 def summarize_profile(weights, top_n=TOP_N):
     """Short text for the prompt, e.g. 'Liked tags: Action (+1.2), ...'."""
-    ordered = sorted(weights.items(), key=lambda item: item[1], reverse=True)
-    liked = [(t, w) for t, w in ordered if w > 0.1 and t not in CONTENT_WARNING_TAGS][:top_n]
-    disliked = [(t, w) for t, w in reversed(ordered) if w < -0.1][:top_n]
+    liked, disliked = liked_and_disliked(weights, top_n)
     fmt = lambda pairs: ", ".join(f"{t} ({w:+.1f})" for t, w in pairs) or "none yet"
     return f"Liked tags: {fmt(liked)}\nDisliked tags: {fmt(disliked)}"
 

@@ -71,3 +71,42 @@ def test_get_similar_only_keeps_matches_that_link_back(monkeypatch):
 
     result = tools.Toolbox(read_ids=[]).get_similar("00000000-0000-4000-8000-000000000001")
     assert [r["title"] for r in result["results"]] == ["Right One"]
+
+
+def test_get_details_takes_several_ids_in_one_call(monkeypatch):
+    known = {"md-1": SUMMARY, "md-2": {**SUMMARY, "id": "md-2", "title": "Another"}}
+    monkeypatch.setattr(tools.verify, "lookup",
+                        lambda i, with_anilist=False: dict(known[i]) if i in known else None)
+    box = tools.Toolbox(read_ids=["md-2"])
+    series = box.run("get_details", {"manga_ids": ["md-1", "md-2", "nope"]})["series"]
+    assert [s.get("title") for s in series] == ["Some Webtoon", "Another", None]
+    assert series[1]["already_read"] is True and "no manga with id" in series[2]["error"]
+    assert box.run("get_details", {"manga_ids": "md-1"})["series"][0]["title"] == "Some Webtoon"  # one id as text
+    assert "at most 4" in box.run("get_details", {"manga_ids": ["md-1"] * 5})["error"]
+
+
+def test_get_similar_merges_sources_and_ranks_by_agreement(monkeypatch):
+    """Two favorites in one call: a series recommended for BOTH ranks above one
+    with more votes from a single favorite. Already-read series are left out."""
+    def rec(n, votes):
+        return {"anilist_id": n, "title_english": f"Rec {n}", "title_romaji": None, "votes": votes}
+    recs_by_source = {1: [rec(10, 5), rec(20, 90), rec(30, 70)],   # favorite A
+                      2: [rec(10, 5)]}                             # favorite B
+    favorite_a, favorite_b = "00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"
+    sources = {favorite_a: {**SUMMARY, "id": favorite_a, "title": "Favorite A", "anilist_id": 1},
+               favorite_b: {**SUMMARY, "id": favorite_b, "title": "Favorite B", "anilist_id": 2}}
+    monkeypatch.setattr(anilist, "media", lambda i: {**FAKE_MEDIA, "recommendations": recs_by_source[i]})
+    monkeypatch.setattr(tools.verify, "lookup", lambda i, with_anilist=False: sources[i])
+    found = {f"Rec {n}": {**SUMMARY, "id": f"md-{n}", "title": f"Rec {n}", "anilist_id": n}
+             for n in (10, 20, 30)}
+    monkeypatch.setattr(mangadex, "find_series", lambda name: (found[name], "exact"))
+    monkeypatch.setattr(mangadex, "same_title_candidates", lambda name: [])
+
+    box = tools.Toolbox(read_ids=["md-30"])                        # Rec 30 was already read
+    result = box.run("get_similar", {"series": [favorite_a, favorite_b, favorite_a]})
+    assert [r["title"] for r in result["results"]] == ["Rec 10", "Rec 20"]
+    top = result["results"][0]
+    assert top["recommended_by_readers_of"] == ["Favorite A", "Favorite B"] and top["reader_votes"] == 10
+    assert result["already_read_hidden"] == 1
+    # Too many series in one call is an error the model can act on.
+    assert "at most 5" in box.run("get_similar", {"series": ["x"] * 6})["error"]

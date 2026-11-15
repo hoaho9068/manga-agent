@@ -29,6 +29,14 @@ MAX_RESULTS = 15
 # tags at once and got 0 results, then settled for obscure series that happened
 # to have every tag. A small cap plus a hint on empty results steers it back.
 MAX_INCLUDE_TAGS = 3
+# get_similar merges recommendations for several series in ONE call. qwen2.5:7b
+# called it once or twice per run on a single series, so more than half of the
+# hidden favorites that this tool could reach were never seen.
+MAX_SIMILAR_SOURCES = 5
+# Same idea for get_details: qwen2.5:7b called it once per candidate and spent
+# 10-12 of its 20 steps there. One result is about 900 characters (max 1,377 in
+# the logs), so 4 stay under the 6,000-character cap on tool results.
+MAX_DETAILS = 4
 
 
 def _as_list(value):
@@ -74,7 +82,17 @@ class Toolbox:
         return self._search({"title": query, "limit": limit,
                              "order[relevance]": "desc"})
 
-    def get_details(self, manga_id):
+    def get_details(self, manga_ids):
+        """Details for one MangaDex id or a list of up to MAX_DETAILS ids.
+        A bad id gets its own {"error": ...} entry; the other ids still work."""
+        ids = _as_list(manga_ids)
+        if not ids:
+            return {"error": f"manga_ids must be 1-{MAX_DETAILS} MangaDex ids"}
+        if len(ids) > MAX_DETAILS:
+            return {"error": f"use at most {MAX_DETAILS} ids per call. Call get_details again for the others."}
+        return {"series": [self._details(str(manga_id)) for manga_id in ids]}
+
+    def _details(self, manga_id):
         summary = verify.lookup(manga_id, with_anilist=True)
         if summary is None:
             return {"error": f"no manga with id {manga_id!r}. Use an id from a search result."}
@@ -84,30 +102,66 @@ class Toolbox:
             summary.pop(key, None)
         return summary
 
-    def get_similar(self, series, limit=8):
-        """Series AniList readers recommend for this one, mapped back to MangaDex ids.
-        `series` is a MangaDex id or a title (titles on the reading list resolve
-        to the exact entry the user rated)."""
-        source = self._resolve_series(str(series))
+    def get_similar(self, series, limit=10):
+        """Series that AniList readers recommend for the given series, merged into
+        one ranked list and mapped back to MangaDex ids.
+
+        `series` is one title or MangaDex id, or a list of up to MAX_SIMILAR_SOURCES
+        (titles on the reading list resolve to the exact entry the user rated).
+        A candidate recommended for several of the given series ranks first:
+        agreement across the user's favorites is stronger evidence than many
+        votes on a single one."""
+        names = _as_list(series)
+        if not names:
+            return {"error": "series must be 1-5 titles from the reading list (or MangaDex ids)"}
+        if len(names) > MAX_SIMILAR_SOURCES:
+            return {"error": f"use at most {MAX_SIMILAR_SOURCES} series per call. "
+                             "Call get_similar again for the others."}
+
+        merged = {}                      # MangaDex id -> result row
+        used, skipped = {}, []           # source id -> title; reasons a source gave nothing
+        hidden = set()                   # ids of recommendations the user already read
+        for name in names:
+            source, recs = self._recommendations_for(str(name))
+            if source is None:
+                skipped.append(recs)     # here `recs` is the reason text
+                continue
+            if source["id"] in used:     # the same series passed twice counts once
+                continue
+            used[source["id"]] = source["title"]
+            for rec in recs:
+                found = self._find_on_mangadex(rec)
+                if found is None:
+                    continue
+                if found["id"] in self.read_ids:
+                    hidden.add(found["id"])
+                    continue
+                row = merged.setdefault(found["id"], {**_brief(found),
+                                                      "recommended_by_readers_of": [],
+                                                      "reader_votes": 0})
+                row["recommended_by_readers_of"].append(source["title"])
+                row["reader_votes"] += rec["votes"]
+
+        if not used:
+            return {"error": "; ".join(skipped) + ". Use search_by_filters instead."}
+        ranked = sorted(merged.values(), reverse=True,
+                        key=lambda r: (len(r["recommended_by_readers_of"]), r["reader_votes"]))
+        return {"similar_to": list(used.values()), "skipped": skipped,
+                "already_read_hidden": len(hidden),
+                "results": ranked[:max(1, min(int(limit), MAX_RESULTS))]}
+
+    def _recommendations_for(self, name):
+        """(series summary, its AniList recommendations) for one title or id.
+        When there is nothing to use, returns (None, reason) instead."""
+        source = self._resolve_series(name)
         if source is None:
-            return {"error": f"could not find {series!r}. Use a title from the reading list or an id."}
+            return None, f"could not find {name!r}"
         if not source["anilist_id"]:
-            return {"error": f"{source['title']!r} has no AniList link, so no recommendations. "
-                             "Use search_by_filters instead."}
+            return None, f"{source['title']!r} has no AniList link"
         info = anilist.media(source["anilist_id"])
         if info is None:
-            return {"error": "AniList has no entry for this series. Use search_by_filters instead."}
-
-        results, hidden = [], 0
-        for rec in info["recommendations"][:max(1, min(int(limit), 10))]:
-            found = self._find_on_mangadex(rec)
-            if found is None:
-                continue
-            if found["id"] in self.read_ids:
-                hidden += 1
-                continue
-            results.append({**_brief(found), "recommended_by_readers": rec["votes"]})
-        return {"similar_to": source["title"], "already_read_hidden": hidden, "results": results}
+            return None, f"AniList has no entry for {source['title']!r}"
+        return source, info["recommendations"]
 
     def _resolve_series(self, series):
         if mangadex.UUID.fullmatch(series.strip()):
@@ -217,11 +271,12 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "get_details",
             "description": "Get tags, status, length, synopsis, official release languages, and official "
-                           "reading sites for one series by its MangaDex id.",
+                           "reading sites for up to 4 series in one call, by their MangaDex ids.",
             "parameters": {
                 "type": "object",
-                "properties": {"manga_id": {"type": "string", "description": "MangaDex id"}},
-                "required": ["manga_id"],
+                "properties": {"manga_ids": {"type": "array", "items": {"type": "string"},
+                                             "description": "1-4 MangaDex ids from earlier tool results"}},
+                "required": ["manga_ids"],
             },
         },
     },
@@ -256,14 +311,15 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "get_similar",
-            "description": "Series that readers of the given series recommend (from AniList). "
-                           "Use it on the user's top-rated series to find ones they are likely to enjoy.",
+            "description": "Series that readers of the given series recommend (from AniList), merged into "
+                           "one ranked list. Pass 3-5 of the user's highest-rated series in one call: "
+                           "results recommended for several of them come first.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "series": {"type": "string",
-                               "description": "Title of a series from the user's reading list (or a MangaDex id)"},
-                    "limit": {"type": "integer", "description": "Max results (default 8)"},
+                    "series": {"type": "array", "items": {"type": "string"},
+                               "description": "1-5 titles from the user's reading list (or MangaDex ids)"},
+                    "limit": {"type": "integer", "description": "Max results (default 10, max 15)"},
                 },
                 "required": ["series"],
             },
