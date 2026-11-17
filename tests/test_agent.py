@@ -160,6 +160,13 @@ def test_critic_needs_evidence_and_its_drops_stick():
     assert feedback["rejected"][0]["errors"] == ["critic: has disliked tag(s): Action"]
 
 
+def test_empty_reply_gets_a_specific_nudge():
+    empty = lambda messages: {"role": "assistant", "content": ""}
+    llm = ScriptedLLM([empty] + [lambda m: tool_call("search_title", {"query": "Berserk"})] * 25)
+    run_agent("anything", READING_LIST, llm, k=3, use_critic=False)
+    assert "not valid JSON" in llm.calls[1][-1]["content"]
+
+
 def test_scattered_chatter_does_not_end_the_run():
     """Only several replies IN A ROW without a tool call stop the agent."""
     chatter = lambda messages: {"role": "assistant", "content": "Let me think."}

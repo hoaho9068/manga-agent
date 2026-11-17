@@ -95,6 +95,20 @@ def extract_tool_calls(message):
     return []
 
 
+def nudge_text(message):
+    """What to tell the model after a reply with no usable tool call.
+
+    An EMPTY reply usually means the model did write a tool call, but Ollama could
+    not parse it and dropped it. Found by replaying dev seed 3: qwen2.5:7b wrote a
+    get_details call with 9 ids and left out the final "}". Ollama returned "" with
+    no tool call, and the generic nudge got the same broken call 4 times in a row."""
+    if not (message.get("content") or "").strip():
+        return ("Your last reply was empty: your tool call was probably not valid JSON, so it "
+                "could not be read. Call ONE tool with short arguments (get_details takes at "
+                "most 4 ids), and check that every { and [ is closed.")
+    return "Please continue by calling a tool. When you have your picks, call submit_recommendations."
+
+
 def run_agent(request, read_entries, llm, constraints=None, k=10,
               use_critic=True, logger=None, adjustments=None):
     """Run one recommendation session. Returns a result dict with the picks."""
@@ -137,9 +151,7 @@ def run_agent(request, read_entries, llm, constraints=None, k=10,
             if nudges > MAX_NUDGES:
                 stop_reason = "no_tool_calls"
                 break
-            messages.append({"role": "user", "content":
-                             "Please continue by calling a tool. When you have your picks, "
-                             "call submit_recommendations."})
+            messages.append({"role": "user", "content": nudge_text(message)})
             continue
         # Back on track. Only a model that is stuck (several such replies in a row)
         # is stopped early; MAX_STEPS still bounds the whole run.
