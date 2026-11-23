@@ -2,9 +2,12 @@
 Figures for the report and slides, built from the results files (rerun after
 new runs; nothing here is typed in by hand).
 
-  figures/benchmark_test.png  where each system's picks end up, HELD-OUT requests (headline)
-  figures/benchmark.png       the same for the development requests
-  figures/hide_recover.png  hit rate and hallucination rate (hide-and-recover)
+  figures/benchmark_test.png       where each system's picks end up, HELD-OUT requests (headline),
+                                   agent v5 (current) next to agent v1 (before the Nov fixes)
+  figures/benchmark.png            the same for the development requests (v1 only)
+  figures/hide_recover_test.png    hit / hallucination / duplicate rate, HELD-OUT seeds 5-9 (v5)
+  figures/hide_recover.png         the same on the development seeds 0-4 (v1)
+  figures/dev_versions.png         agent v1 -> v5 on the development seeds: picks returned, runs finished
 
 Every number in a figure is also printed as a table, so the slides can cite exact values.
 
@@ -19,9 +22,16 @@ import matplotlib
 matplotlib.use("Agg")  # write files only, no window
 import matplotlib.pyplot as plt
 
-BENCHMARK = Path("results") / "benchmark.jsonl"            # development set
-BENCHMARK_TEST = Path("results") / "benchmark_test.jsonl"  # held-out set (the headline)
-HIDE_RECOVER = Path("results") / "results.jsonl"
+RESULTS = Path("results")
+BENCHMARK = RESULTS / "benchmark.jsonl"                    # development requests, agent v1
+BENCHMARK_TEST_V1 = RESULTS / "benchmark_test.jsonl"       # held-out requests, agent v1 (Oct)
+BENCHMARK_TEST_V5 = RESULTS / "benchmark_test_v5.jsonl"    # held-out requests, agent v5 (headline)
+HIDE_RECOVER = RESULTS / "results.jsonl"                   # development seeds 0-4, v1
+HIDE_RECOVER_TEST = RESULTS / "results_heldout.jsonl"      # held-out seeds 5-9, v5
+# Agent versions on the development seeds 0-4 (each file is one round of fixes).
+DEV_VERSIONS = [("v1", HIDE_RECOVER), ("v2", RESULTS / "results_v2_dev.jsonl"),
+                ("v3", RESULTS / "results_v3_dev.jsonl"), ("v4", RESULTS / "results_v4_dev.jsonl"),
+                ("v5", RESULTS / "results_v5_dev.jsonl")]
 OUT = Path("figures")
 
 # Colors: validated categorical palette, fixed order (one color per category,
@@ -59,15 +69,31 @@ def mean(rows, key):
     return sum(r[key] for r in rows) / len(rows)
 
 
-def benchmark_figure(path, filename, subtitle, k=5):
-    rows = [r for r in load(path) if r["k"] == k]
-    if not rows:
-        print(f"no benchmark results yet ({subtitle})")
-        return
+def tagged_rows(sources, k):
+    """Rows from several files. Each source is (path, version label, systems to keep);
+    the label tells two runs of the same system apart, e.g. agent v1 and agent v5."""
+    rows = []
+    for path, version, systems in sources:
+        for r in load(path):
+            if r["k"] == k and r["system"] in systems:
+                rows.append({**r, "system": f"{r['system']} {version}" if version else r["system"]})
+    return rows
+
+
+def group(rows):
+    """{(model, system): [rows]} in a fixed, readable order: agents first, newest first."""
     groups = {}
     for r in rows:
         groups.setdefault((r["model"], r["system"]), []).append(r)
-    names = sorted(groups)  # stable order: by model, then system
+    order = lambda name: (name[0], not name[1].startswith("agent"), [-ord(c) for c in name[1]])
+    return groups, sorted(groups, key=order)
+
+
+def benchmark_figure(sources, filename, subtitle, k=5):
+    groups, names = group(tagged_rows(sources, k))
+    if not names:
+        print(f"no benchmark results yet ({subtitle})")
+        return
     labels = [f"{system}\n{model}  (n={len(groups[(model, system)])})" for model, system in names]
 
     fig, ax = plt.subplots(figsize=(10, 1.2 + 0.9 * len(names)), facecolor=SURFACE)
@@ -106,26 +132,27 @@ def benchmark_figure(path, filename, subtitle, k=5):
     save(fig, filename)
 
 
-def hide_recover_figure(k=10, n_hide=5):
-    rows = [r for r in load(HIDE_RECOVER) if r["k"] == k and r["n_hide"] == n_hide and r["system"] != "fake"]
-    if not rows:
-        print("no hide-and-recover results yet")
+def hide_recover_figure(path, version, filename, subtitle, k=10, n_hide=5):
+    rows = [r for r in tagged_rows([(path, None, {"agent", "baseline"})], k) if r["n_hide"] == n_hide]
+    rows = [{**r, "system": f"{r['system']} {version}" if r["system"] == "agent" else r["system"]}
+            for r in rows]
+    groups, names = group(rows)
+    if not names:
+        print(f"no hide-and-recover results yet ({subtitle})")
         return
-    groups = {}
-    for r in rows:
-        groups.setdefault((r["model"], r["system"]), []).append(r)
-    names = sorted(groups)
     labels = [f"{system}\n{model}  (seeds={len(groups[(model, system)])})" for model, system in names]
 
-    # Two measures -> two panels on their own axes (never one chart with two scales).
-    panels = [("hit_rate", "Hit rate (hidden favorites found)"),
-              ("hallucination_rate", "Hallucination rate (picks that do not exist)")]
-    fig, axes = plt.subplots(1, 2, figsize=(11, 1.4 + 0.8 * len(names)), facecolor=SURFACE, sharey=True)
-    print(f"\nHide-and-recover (k={k}, {n_hide} hidden)")
-    print(f"{'system':34}{'hit rate':>12}{'halluc.':>12}")
+    # Three measures -> three panels on their own axes (never one chart with two scales).
+    panels = [("hit_rate", "Hit rate\n(hidden favorites found)"),
+              ("hallucination_rate", "Hallucination rate\n(picks that do not exist)"),
+              ("duplicate_rate", "Duplicate rate\n(same series picked again)")]
+    fig, axes = plt.subplots(1, 3, figsize=(13, 1.6 + 0.8 * len(names)), facecolor=SURFACE, sharey=True)
+    fig.suptitle(f"Hide-and-recover, {subtitle} (k={k}, {n_hide} hidden favorites)", x=0.01, ha="left",
+                 color=INK, fontsize=13)
+    print(f"\nHide-and-recover, {subtitle} (k={k}, {n_hide} hidden)")
+    print(f"{'system':34}{'hit rate':>12}{'halluc.':>12}{'dup.':>12}")
     for name in names:
-        print(f"{' / '.join(reversed(name)):34}{mean(groups[name], 'hit_rate'):12.2f}"
-              f"{mean(groups[name], 'hallucination_rate'):12.2f}")
+        print(f"{' / '.join(reversed(name)):34}" + "".join(f"{mean(groups[name], key):12.2f}" for key, _ in panels))
     for ax, (key, title) in zip(axes, panels):
         style(ax)
         values = [mean(groups[name], key) for name in names]
@@ -137,9 +164,49 @@ def hide_recover_figure(k=10, n_hide=5):
         ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
         ax.set_title(title, loc="left", color=INK, fontsize=12)
     axes[0].set_yticks(range(len(names)), labels)
-    axes[0].tick_params(axis="y", length=0)
+    for ax in axes:
+        ax.tick_params(axis="y", length=0)  # no tick marks on any panel
     axes[0].invert_yaxis()
-    save(fig, "hide_recover.png")
+    save(fig, filename)
+
+
+def dev_versions_figure(k=10):
+    """Agent v1 -> v5 on the development seeds: did each round of fixes make runs more reliable?"""
+    versions = []
+    for label, path in DEV_VERSIONS:
+        rows = [r for r in load(path) if r["system"] == "agent" and r["k"] == k]
+        if rows:
+            versions.append((label, rows))
+    if not versions:
+        print("no development-version results yet")
+        return
+    # Two measures with different units -> two panels, each on its own axis.
+    panels = [(f"Average picks returned (of {k})", lambda rows: mean(rows, "n_picks"), k, "{:.1f}"),
+              ("Runs that finished (of 5 seeds)",
+               lambda rows: sum(r["stop_reason"] == "done" for r in rows), None, "{:.0f}")]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 1.6 + 0.55 * len(versions)), facecolor=SURFACE, sharey=True)
+    fig.suptitle("Agent versions on the development seeds 0-4 (qwen2.5:7b)", x=0.01, ha="left",
+                 color=INK, fontsize=13)
+    print(f"\nAgent versions, development seeds (k={k})")
+    print(f"{'version':10}{'avg picks':>12}{'finished':>12}{'runs':>8}{'hit rate':>12}")
+    for label, rows in versions:
+        print(f"{label:10}{mean(rows, 'n_picks'):12.1f}{sum(r['stop_reason'] == 'done' for r in rows):12d}"
+              f"{len(rows):8d}{mean(rows, 'hit_rate'):12.2f}")
+    for ax, (title, measure, top, fmt) in zip(axes, panels):
+        style(ax)
+        values = [measure(rows) for _, rows in versions]
+        top = top or max(len(rows) for _, rows in versions)
+        ax.barh(range(len(versions)), values, height=0.55, color=CATEGORIES[0][2])
+        for row, value in enumerate(values):
+            ax.text(value + top * 0.02, row, fmt.format(value), va="center", fontsize=10, color=INK)
+        ax.set_xlim(0, top * 1.15)
+        ax.set_title(title, loc="left", color=INK, fontsize=12)
+    axes[1].xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
+    axes[0].set_yticks(range(len(versions)), [f"agent {label}" for label, _ in versions])
+    for ax in axes:
+        ax.tick_params(axis="y", length=0)  # no tick marks on any panel
+    axes[0].invert_yaxis()
+    save(fig, "dev_versions.png")
 
 
 def save(fig, name):
@@ -151,6 +218,14 @@ def save(fig, name):
 
 
 if __name__ == "__main__":
-    benchmark_figure(BENCHMARK_TEST, "benchmark_test.png", "held-out requests")
-    benchmark_figure(BENCHMARK, "benchmark.png", "development requests")
-    hide_recover_figure()
+    both = {"agent", "baseline"}
+    # Held-out: agent v5 and the baseline from the v5 run, plus agent v1 for before/after.
+    # (The baseline did not change between the two runs; its answers came from the cache.)
+    benchmark_figure([(BENCHMARK_TEST_V5, "v5", {"agent"}), (BENCHMARK_TEST_V5, None, {"baseline"}),
+                      (BENCHMARK_TEST_V1, "v1", {"agent"})],
+                     "benchmark_test.png", "held-out requests")
+    benchmark_figure([(BENCHMARK, "v1", {"agent"}), (BENCHMARK, None, {"baseline"})],
+                     "benchmark.png", "development requests")
+    hide_recover_figure(HIDE_RECOVER_TEST, "v5", "hide_recover_test.png", "held-out seeds 5-9")
+    hide_recover_figure(HIDE_RECOVER, "v1", "hide_recover.png", "development seeds 0-4")
+    dev_versions_figure()
