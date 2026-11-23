@@ -26,8 +26,9 @@ from run_log import RunLogger
 
 CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 BENCHMARK_RESULTS = [  # held-out first: it is the headline
-    (Path("results") / "benchmark_test.jsonl", "Held-out requests (never used for tuning)"),
-    (Path("results") / "benchmark.jsonl", "Development requests"),
+    (Path("results") / "benchmark_test_v5.jsonl", "Held-out requests, current agent (v5)"),
+    (Path("results") / "benchmark_test.jsonl", "Held-out requests, first agent version (v1)"),
+    (Path("results") / "benchmark.jsonl", "Development requests (v1)"),
 ]
 CATEGORIES = ["satisfied", "violated", "unverifiable", "nonexistent", "already_read", "duplicate"]
 
@@ -50,8 +51,12 @@ def render_event(box, kind, data):
     if kind == "start":
         box.caption(f"Model: {data['model']}  |  k = {data['k']}  |  critic: {data['use_critic']}")
         box.caption(data["profile"].replace("\n", "  \n"))
-    elif kind == "llm" and data.get("content") and not data.get("tool_calls"):
-        box.markdown(f"**Model (text, no tool call):** {data['content'][:300]}")
+    elif kind == "llm" and not data.get("tool_calls"):
+        if (data.get("content") or "").strip():
+            box.markdown(f"**Model (text, no tool call):** {data['content'][:300]}")
+        else:  # Ollama drops a tool call it cannot parse and returns an empty reply
+            box.warning("Model reply was empty (its tool call was not valid JSON). "
+                        "The harness told it what went wrong and asked again.")
     elif kind == "tool" and data["name"] != "submit_recommendations":
         box.markdown(f"**Step {data['step']}: `{data['name']}`** `{json.dumps(data['arguments'], ensure_ascii=False)[:160]}`")
         box.caption(summarize_result(data["result"]))
@@ -64,6 +69,9 @@ def render_event(box, kind, data):
         for verdict in data["verdicts"].values():
             if not verdict["keep"]:
                 box.warning(f"Critic dropped a pick: {verdict['explanation']}")
+        if data.get("overruled"):
+            box.info(f"Code overruled {len(data['overruled'])} critic rejection(s): "
+                     "the critic named no disliked tag that the series really has.")
         box.caption("Critic reviewed the picks and wrote grounded explanations.")
     elif kind == "final":
         box.markdown(f"**Finished:** {data['stop_reason']} after {data['steps']} steps")
@@ -78,8 +86,10 @@ def summarize_result(result):
         more = f" (+{len(result['results']) - 5} more)" if len(result["results"]) > 5 else ""
         hidden = result.get("already_read_hidden", 0)
         return f"{len(result['results'])} results: {names}{more}" + (f"  |  {hidden} already-read hidden" if hidden else "")
-    if "title" in result:
-        return f"Details for {result['title']}: {result.get('status')}, tags {result.get('tags', [])[:5]}"
+    if "series" in result:  # get_details: up to 4 series per call
+        return "Details: " + "; ".join(
+            f"{s['title']} ({s.get('status')})" if "title" in s else s.get("error", "?")[:80]
+            for s in result["series"])
     return json.dumps(result, ensure_ascii=False)[:200]
 
 

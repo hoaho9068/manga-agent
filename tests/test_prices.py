@@ -3,14 +3,18 @@
 import prices
 
 FAKE_RESPONSE = {"items": [
-    {"volumeInfo": {"title": "Berserk Deluxe Volume 2", "publisher": "Dark Horse"},
+    {"volumeInfo": {"title": "Berserk Deluxe Volume 2", "publisher": "Dark Horse", "language": "en"},
      "saleInfo": {"saleability": "FOR_SALE", "retailPrice": {"amount": 34.99, "currencyCode": "USD"}}},
-    {"volumeInfo": {"title": "Berserk Volume 1", "publisher": "Dark Horse"},
+    {"volumeInfo": {"title": "Berserk Volume 1", "publisher": "Dark Horse", "language": "en"},
      "saleInfo": {"saleability": "FOR_SALE", "retailPrice": {"amount": 13.99, "currencyCode": "USD"}}},
-    {"volumeInfo": {"title": "Berserk Volume 3"},                       # not for sale: skipped
+    {"volumeInfo": {"title": "Berserk Volume 3", "language": "en"},     # not for sale: skipped
      "saleInfo": {"saleability": "NOT_FOR_SALE"}},
-    {"volumeInfo": {"title": "The Art of War"},                          # wrong series: skipped
+    {"volumeInfo": {"title": "The Art of War", "language": "en"},       # wrong series: skipped
      "saleInfo": {"saleability": "FOR_SALE", "retailPrice": {"amount": 1.99, "currencyCode": "USD"}}},
+    {"volumeInfo": {"title": "Берсерк. Berserk. Книга 1", "language": "ru"},  # other language: skipped
+     "saleInfo": {"saleability": "FOR_SALE", "retailPrice": {"amount": 9.99, "currencyCode": "USD"}}},
+    {"volumeInfo": {"title": "Berserk, Vol. 1 (light novel)", "language": "en"},  # prose novel: skipped
+     "saleInfo": {"saleability": "FOR_SALE", "retailPrice": {"amount": 7.99, "currencyCode": "USD"}}},
 ]}
 
 

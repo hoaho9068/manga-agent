@@ -19,7 +19,7 @@
   - Start Ollama from the Start menu after every reboot. "cannot reach ... Is Ollama running?" means it isn't.
   - The context length must be set in the **Ollama app Settings (16k)**. The app ignores the `OLLAMA_CONTEXT_LENGTH` environment variable.
 - **Claude API**: free key with $25 credit. `$env:ANTHROPIC_API_KEY = "..."` and `$env:LLM_PROVIDER = "claude"`, set again in each new terminal. Default model `claude-opus-5-5`; set `LLM_MODEL` for `claude-sonnet-5-5` or `claude-haiku-5-5`.
-- Optional `GOOGLE_BOOKS_API_KEY` for prices (not set yet; the keyless quota was exhausted).
+- `GOOGLE_BOOKS_API_KEY` for prices: set Nov 23 as a Windows user environment variable (free Google Cloud key, Books API only). Open a new terminal / restart VS Code before starting the app so it sees the key. Prices of the demo picks are cached. Fixed that day: prices now take English editions only and skip prose novels (Solo Leveling had matched a Russian edition, then a light novel).
 - A GateGuard hook asks for a short statement before the first shell command and before creating a new file.
 
 ## Architecture (what each file does)
@@ -138,6 +138,8 @@ Per request vs v1: 5 better, 6 same, 4 worse, which is within noise for 15 reque
 
 **Headline for the report:** across 15 held-out requests and 5 held-out seeds the agent never invents a title, never violates a hard constraint, and never repeats a pick; the baseline invents 82-87%. On constrained requests v5 is flat against v1; on open-ended recommendation it is more reliable.
 
+**Blind rating (Nov 23)**, `blind_rating.py`, `results/blind_ratings.json`: I rated all 37 real series from the held-out picks, without knowing the system. Agent: 30 series, 18 rated 4-5, average 3.57. Baseline: 7 real series, all famous hits rated 4-5 (average 4.57), plus 41 invented picks (average 0.67 counting those as unreadable). Honest reading: the baseline's few real picks are safe popular titles; the agent finds more series I'd read (18 vs 7) and never invents. One rater, one list.
+
 Points that make the project different (for the report): code-enforced verification; joined MangaDex + AniList data; a constraint benchmark with a held-out set; measured against a plain-LLM baseline with the same model; small local model.
 
 ## Repo state (Nov 16)
@@ -148,6 +150,16 @@ Points that make the project different (for the report): code-enforced verificat
 - The **nested `manga-agent\manga-agent\` folder** is a clean, outdated clone of GitHub (`first MVP`) and holds nothing unique. Delete it (and remove it from GitHub Desktop) when no Claude session runs inside it. Ignored by `.gitignore`.
 - `.venv` rebuilt Nov 15 on **Python 3.14**. `cache/` was lost Nov 15; it rebuilds itself, so first runs are slower and the demo requests must be pre-run again.
 - Ollama sometimes stops responding during long runs ("cannot reach"); restart the app and rerun the same command (runs are resumable).
+
+## Live demo (pre-run Nov 23, cached)
+Start Ollama, then `.venv\Scripts\streamlit run app.py`. Keep the sidebar defaults
+(Local model, 5 picks, critic on, `reading_list.json`) or the cache is not used.
+Type the request exactly as below:
+1. `Completed Korean monster or dungeon manhwa without harem`: 5 picks, 5 steps. Shows code adding a constraint tag, the critic dropping a pick for a real disliked tag (Video Games), and code overruling 2 critic rejections without evidence.
+2. `Any completed Chinese manhua about martial arts?`: 5 picks; shows recovery from an empty (broken-JSON) reply.
+3. `Something funny like Grand Blue Dreaming`: 5 picks, 7 steps (open-ended, uses get_similar).
+4. `Fantasy manhwa I can read officially in English`: 5 picks, 4 steps (availability constraint).
+Backup slide, not live: `A completed Korean action manhwa with no romance, under 150 chapters` gave 0 picks (step cap), but its trace shows the verifier rejecting 12 wrong candidates (Solo Leveling 200 chapters, Kill the Hero 153, ongoing or non-Korean series). A plain chatbot would have listed them.
 
 ## Open items (in order)
 1. Commit the notes and the two finished held-out result files, then push.

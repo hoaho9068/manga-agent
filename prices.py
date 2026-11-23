@@ -27,6 +27,8 @@ import titles
 API_URL = "https://www.googleapis.com/books/v1/volumes"
 CACHE_DIR = Path("cache") / "prices"
 SOURCE = "Google Play Books"
+LANGUAGE = "en"  # only English editions: the price is for the edition the user would buy
+NOVEL = re.compile(r"\b(light\s+)?novel\b", re.IGNORECASE)  # prose editions of the same series
 # "Vol. 1", "Volume 01", "Berserk 1", "Frieren, 1"
 VOLUME_ONE = re.compile(r"(\bvol(ume)?\.?\s*0*1\b|[,\s]0*1$)", re.IGNORECASE)
 
@@ -61,8 +63,10 @@ def price_check(series_title, country="US"):
     if not os.environ.get("GOOGLE_BOOKS_API_KEY"):
         return {"status": "no_key"}
     try:
+        # langRestrict + the language check below: without them, "Solo Leveling"
+        # matched the Russian edition (its title contains the English name too).
         data = _get({"q": f'intitle:"{series_title}"', "printType": "books",
-                     "maxResults": 20, "country": country})
+                     "maxResults": 20, "country": country, "langRestrict": LANGUAGE})
     except PriceError as error:
         return {"status": "error", "message": str(error)}
 
@@ -73,6 +77,10 @@ def price_check(series_title, country="US"):
         name = info.get("title", "") + (f": {info['subtitle']}" if info.get("subtitle") else "")
         # Keep only offers for sale whose title contains the series title.
         if sale.get("saleability") != "FOR_SALE" or not price:
+            continue
+        if info.get("language") != LANGUAGE:
+            continue
+        if NOVEL.search(name):  # "Solo Leveling, Vol. 7 (novel)" is the prose novel, not the comic
             continue
         if titles.normalize(series_title) not in titles.normalize(name):
             continue
