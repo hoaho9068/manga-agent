@@ -18,9 +18,21 @@ Development data (25 requests, seeds 0-4) was used to find and fix problems.
 
 | | meets every constraint | violates a constraint | invented title |
 |---|---|---|---|
-| **agent v5** | **60%** | **0%** | **0%** |
+| **agent v7 (current)** | **75%** | **3%** | **0%** |
+| agent v6 | 60% | 0% | 0% |
+| agent v5 | 60% | 0% | 0% |
 | agent v1 (October) | 64% | 0% | 0% |
 | baseline (plain LLM) | 1% | 12% | 87% |
+
+v6 (Nov 28) adds one code check: a tag, release language or reading site counts as
+a hard constraint only if the request names it (qwen had invented "available in
+English" and four genres for "a complete korean manwha with op protagonist").
+Constraints extracted exactly right: 73% (v5) -> 93% (v6); `results/benchmark_test_v6.jsonl`.
+v7 (Nov 28) recovers tool calls Ollama drops: when Ollama returns an empty reply although
+the model generated tokens, `llm.py` asks again without Ollama's tool parser and reads the
+call from the model's text (`results/benchmark_test_v7.jsonl`). Picks never returned: 40% -> 23%.
+The one violation (3%): for "A finished Japanese music manga" the extractor missed that
+"finished" means completed, so 2 ongoing series passed. Found on the held-out set, so not fixed.
 
 **Hide-and-recover on my reading list**, held-out seeds 5-9, 10 picks each (`results/results_heldout.jsonl`):
 
@@ -76,13 +88,14 @@ feedback.py ──(ratings, free text)──> reading_list.json / profile.json
 | `evaluate.py` | Hide-and-recover evaluation, resumable |
 | `benchmark.py` | Constrained-request benchmark: share of picks that provably satisfy hard constraints |
 | `recommend.py` | Command-line entry point; `pick_facts()` adds where-to-read and price to each verified pick |
-| `app.py` | Streamlit web demo: live trace of tool calls, verifier rejections and critic, then pick cards; benchmark results tab |
+| `app.py` | Streamlit web app: live trace of tool calls, verifier rejections and critic, then pick cards; "My taste" tab to view the profile, rate series and give feedback; benchmark results tab |
+| `start_app.bat` | Double-click launcher: starts Ollama if needed, then the web app |
 | `build_reading_list.py` | CSV of ratings -> `reading_list.json` with MangaDex ids |
 | `feedback.py` | Rate a series or give free-text feedback |
 | `prices.py` | Optional Vol. 1 ebook price from Google Books (informational, not a verified constraint) |
 | `make_figures.py` | PNG figures + printed tables from `results/` |
 | `blind_rating.py` | Blind rating: both systems' held-out picks in one shuffled list, rated 1-5 without knowing the system, then revealed |
-| `tests/` | 40 tests, offline with scripted fake models: `.venv\Scripts\python -m pytest` |
+| `tests/` | 49 tests, offline with scripted fake models: `.venv\Scripts\python -m pytest` |
 
 ## Setup (Windows)
 
@@ -123,8 +136,10 @@ model, so Ollama and Claude runs show up as separate rows.
 # 1. Write reading_list.csv (title;rating[;mangadex_id]) then:
 .venv\Scripts\python build_reading_list.py
 
-# 2. Recommend (web demo: live agent trace + pick cards, opens http://localhost:8501)
+# 2. Web app (opens http://localhost:8501): double-click start_app.bat, or
 .venv\Scripts\streamlit run app.py
+#    Tabs: Recommend (live agent trace + pick cards), My taste (reading list,
+#    taste profile, rate a series, free-text feedback), Benchmark results.
 # or in the terminal:
 .venv\Scripts\python recommend.py "completed manhwa under 150 chapters, no romance"
 

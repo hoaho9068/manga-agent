@@ -26,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -69,7 +70,11 @@ class CachedChat:
         key = hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()
         cache_file = CACHE_DIR / f"{key}.json"
         if self.use_cache and cache_file.exists():
-            return json.loads(cache_file.read_text(encoding="utf-8"))
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            # An empty reply to a tool request is the "Ollama dropped the tool call" case,
+            # saved before the retry in LLM._send existed: ask again instead of replaying it.
+            if not (tools and not (cached.get("content") or "").strip() and not cached.get("tool_calls")):
+                return cached
 
         message = self._send(messages, tools, json_mode)
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -122,7 +127,8 @@ class LLM(CachedChat):
             if response.status_code >= 400:
                 raise LLMError(f"HTTP {response.status_code}: {response.text[:300]}")
 
-            message = response.json()["choices"][0]["message"]
+            data = response.json()
+            message = data["choices"][0]["message"]
             # Keep only the fields we send back later; providers add extras.
             clean = {"role": "assistant", "content": message.get("content")}
             if message.get("tool_calls"):
@@ -131,8 +137,35 @@ class LLM(CachedChat):
                      "function": {"name": call["function"]["name"],
                                   "arguments": call["function"]["arguments"]}}
                     for i, call in enumerate(message["tool_calls"])]
+            swallowed = (tools and not (clean["content"] or "").strip() and not clean.get("tool_calls")
+                         and (data.get("usage") or {}).get("completion_tokens", 0) > 0)
+            if swallowed:
+                return self._send_tools_as_text(messages, tools)
             return clean
         raise LLMError(f"LLM request failed after {MAX_RETRIES} attempts")
+
+    def _send_tools_as_text(self, messages, tools):
+        """Ask again WITHOUT Ollama's tool parsing, so the model's tool call comes back as text.
+
+        Found by replaying conversations (Nov 16 and Nov 28): Ollama 0.40 sometimes returns an
+        EMPTY reply although the model generated tokens: it could not parse the tool call and
+        dropped it, with no error. Without a `tools` field Ollama parses nothing, so the tool
+        list goes into the system prompt in qwen's own <tools> wording and the model writes
+        "<tool_call>{...}</tool_call>" as plain text. agent.extract_tool_calls already accepts
+        a tool call written as text, and parse_json repairs a missing closing bracket."""
+        retry = [dict(m) for m in messages]
+        retry[0]["content"] = (retry[0].get("content") or "") + tools_as_text(tools)
+        body = {"model": self.model, "messages": retry, "temperature": self.temperature,
+                "seed": self.seed, "max_tokens": MAX_TOKENS}
+        log.info("empty reply although tokens were generated: retrying with the tools as text")
+        try:
+            response = requests.post(f"{self.base_url}/chat/completions", json=body,
+                                     headers={"Authorization": f"Bearer {self.api_key}"}, timeout=300)
+        except requests.RequestException:
+            raise LLMError(f"cannot reach {self.base_url}. Is Ollama running (`ollama serve`)?")
+        if response.status_code >= 400:
+            raise LLMError(f"HTTP {response.status_code}: {response.text[:300]}")
+        return {"role": "assistant", "content": response.json()["choices"][0]["message"].get("content")}
 
 
 # =================================================================== Claude
@@ -261,9 +294,20 @@ def from_claude_response(response):
 
 # =================================================================== helpers
 
+def tools_as_text(tools):
+    """The tool list in qwen2.5's own chat-template wording, for a request sent without `tools`."""
+    lines = "\n".join(json.dumps(tool) for tool in tools)
+    return ("\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
+            "You are provided with function signatures within <tools></tools> XML tags:\n"
+            f"<tools>\n{lines}\n</tools>\n\n"
+            "For each function call, return a json object with function name and arguments "
+            "within <tool_call></tool_call> XML tags:\n<tool_call>\n"
+            '{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>')
+
+
 def parse_json(text):
-    """Parse JSON from model text, tolerating ```json fences and chatter around it.
-    Returns None if nothing parses."""
+    """Parse JSON from model text, tolerating ```json fences, <tool_call> tags and chatter
+    around it, and a missing closing bracket at the end. Returns None if nothing parses."""
     if not text:
         return None
     text = text.strip()
@@ -274,11 +318,34 @@ def parse_json(text):
         return json.loads(text)
     except json.JSONDecodeError:
         pass
-    # Fall back to the outermost {...} block.
-    start, end = text.find("{"), text.rfind("}")
-    if start != -1 and end > start:
+    start = text.find("{")
+    if start == -1:
+        return None
+    # The outermost {...} block, then the same text with missing closers added
+    # (qwen2.5:7b once wrote a whole tool call and left out its final "}").
+    end = text.rfind("}")
+    for candidate in ([text[start:end + 1]] if end > start else []) + [_close_brackets(text[start:])]:
         try:
-            return json.loads(text[start:end + 1])
+            return json.loads(candidate)
         except json.JSONDecodeError:
-            return None
+            continue
     return None
+
+
+def _close_brackets(text):
+    """Drop a trailing </tool_call> tag, then append the closers that are still open
+    (brackets inside JSON strings do not count)."""
+    text = re.sub(r"\s*</tool_call>\s*$", "", text.strip())
+    stack, in_string, escaped = [], False, False
+    for ch in text:
+        if in_string:
+            escaped = ch == "\\" and not escaped
+            if ch == '"' and not escaped:
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]" and stack:
+            stack.pop()
+    return text + "".join(reversed(stack))

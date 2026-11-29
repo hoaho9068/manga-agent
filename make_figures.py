@@ -25,7 +25,8 @@ import matplotlib.pyplot as plt
 RESULTS = Path("results")
 BENCHMARK = RESULTS / "benchmark.jsonl"                    # development requests, agent v1
 BENCHMARK_TEST_V1 = RESULTS / "benchmark_test.jsonl"       # held-out requests, agent v1 (Oct)
-BENCHMARK_TEST_V5 = RESULTS / "benchmark_test_v5.jsonl"    # held-out requests, agent v5 (headline)
+BENCHMARK_TEST_V5 = RESULTS / "benchmark_test_v5.jsonl"    # held-out requests, agent v5 (+ baseline)
+BENCHMARK_TEST_V7 = RESULTS / "benchmark_test_v7.jsonl"    # held-out requests, agent v7 (headline)
 HIDE_RECOVER = RESULTS / "results.jsonl"                   # development seeds 0-4, v1
 HIDE_RECOVER_TEST = RESULTS / "results_heldout.jsonl"      # held-out seeds 5-9, v5
 # Agent versions on the development seeds 0-4 (each file is one round of fixes).
@@ -219,9 +220,10 @@ def save(fig, name):
 
 if __name__ == "__main__":
     both = {"agent", "baseline"}
-    # Held-out: agent v5 and the baseline from the v5 run, plus agent v1 for before/after.
+    # Held-out: agent v7 (current), v5 and v1 for before/after, and the baseline from the v5 run.
     # (The baseline did not change between the two runs; its answers came from the cache.)
-    benchmark_figure([(BENCHMARK_TEST_V5, "v5", {"agent"}), (BENCHMARK_TEST_V5, None, {"baseline"}),
+    benchmark_figure([(BENCHMARK_TEST_V7, "v7", {"agent"}), (BENCHMARK_TEST_V5, "v5", {"agent"}),
+                      (BENCHMARK_TEST_V5, None, {"baseline"}),
                       (BENCHMARK_TEST_V1, "v1", {"agent"})],
                      "benchmark_test.png", "held-out requests")
     benchmark_figure([(BENCHMARK, "v1", {"agent"}), (BENCHMARK, None, {"baseline"})],

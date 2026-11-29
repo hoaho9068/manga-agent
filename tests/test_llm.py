@@ -8,6 +8,48 @@ from llm import ClaudeLLM, from_claude_response, to_claude_request
 from taste_profile import load_reading_list
 
 
+def test_swallowed_tool_call_is_retried_as_text(monkeypatch):
+    """Ollama returned "" with no tool call although the model generated tokens. The client
+    asks again without `tools`; the call comes back as text (here missing its final "}")
+    and the agent can still read it."""
+    import llm
+    from agent import extract_tool_calls
+
+    sent = []
+
+    class Reply:
+        status_code = 200
+
+        def __init__(self, data):
+            self.data = data
+
+        def json(self):
+            return self.data
+
+    def fake_post(url, json, headers, timeout):
+        sent.append(json)
+        if len(sent) == 1:   # Ollama's parser dropped the call
+            return Reply({"choices": [{"message": {"content": ""}}], "usage": {"completion_tokens": 113}})
+        return Reply({"choices": [{"message": {"content":
+                      '<tool_call>\n{"name": "get_details", "arguments": {"manga_ids": ["a", "b"]}\n</tool_call>'}}]})
+
+    monkeypatch.setattr(llm.requests, "post", fake_post)
+    tools = [{"type": "function", "function": {"name": "get_details", "parameters": {}}}]
+    message = llm.LLM(use_cache=False).chat([{"role": "system", "content": "sys"},
+                                             {"role": "user", "content": "go"}], tools=tools)
+
+    assert "tools" in sent[0] and "tools" not in sent[1]            # second try: no Ollama parsing
+    assert "<tools>" in sent[1]["messages"][0]["content"]          # tool list moved into the prompt
+    assert extract_tool_calls(message) == [(None, "get_details", {"manga_ids": ["a", "b"]})]
+
+
+def test_parse_json_closes_missing_brackets_but_not_inside_strings():
+    import llm
+    assert llm.parse_json('{"a": {"b": [1, 2]}') == {"a": {"b": [1, 2]}}
+    assert llm.parse_json('{"a": "x}{]"') == {"a": "x}{]"}
+    assert llm.parse_json("no json here") is None
+
+
 def test_to_claude_request_converts_roles_and_tools():
     messages = [
         {"role": "system", "content": "be helpful"},

@@ -44,3 +44,21 @@ def test_recommend_flow_shows_trace_and_card(monkeypatch):
     assert "search_title" in text                                       # live trace
     assert "Kingdom" in text and "test reason" in text                  # pick card
     assert any("accepted 1" in s.value for s in at.success)             # verifier line
+
+
+def test_taste_tab_shows_profile_and_saves_a_rating(monkeypatch):
+    import feedback
+    calls = []
+    monkeypatch.setattr(feedback, "rate", lambda q, r, path: calls.append((q, r, path)) or
+                        {"status": "ok", "title": "Frieren", "weights": {}})
+    at = AppTest.from_file("../app.py", default_timeout=120).run()
+    at.sidebar.text_input[0].set_value("tests/sample_reading_list.json").run()
+    assert not at.exception
+    headers = [h.value for h in at.subheader]
+    assert "Liked tags" in headers and any(h.startswith("Reading list (") for h in headers)
+
+    at.text_input(key="rate_query").input("Frieren")
+    at.slider(key="rate_value").set_value(9.5)
+    next(b for b in at.button if b.label == "Save rating").click().run()
+    assert calls == [("Frieren", 9.5, "tests/sample_reading_list.json")]  # saved to the chosen list
+    assert any("Saved: Frieren" in s.value for s in at.success)

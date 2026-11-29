@@ -147,3 +147,24 @@ def test_add_named_tags_fills_gaps_and_fixes_sides():
     assert constraints == {"status": ["completed"], "include_tags": ["Supernatural"],
                            "exclude_tags": ["Romance"]}
     assert len(warnings) == 2  # one move, one addition
+
+
+def test_constraints_the_request_never_names_are_dropped():
+    """The real failure from the web app: qwen invented English availability and 4 genres."""
+    from constraints import drop_unnamed
+    warnings = []
+    extracted = {"status": ["completed"], "original_language": ["ko"], "available_in": ["English"],
+                 "include_tags": ["Action", "Adventure", "Fantasy", "Isekai"]}
+    kept = drop_unnamed("a complete korean manwha with op protagonist", extracted, warnings)
+    assert kept == {"status": ["completed"], "original_language": ["ko"]}
+    assert len(warnings) == 5
+
+
+def test_no_benchmark_answer_key_loses_a_constraint():
+    """Every gold constraint in both benchmarks is named in its request, so the check keeps it."""
+    import json
+    from constraints import drop_unnamed
+    for path in ("benchmark/requests.json", "benchmark/requests_test.json"):
+        for item in json.load(open(path, encoding="utf-8")):
+            gold = item["gold"]
+            assert drop_unnamed(item["request"], gold, []) == gold, item["id"]

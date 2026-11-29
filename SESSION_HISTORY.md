@@ -138,6 +138,11 @@ Per request vs v1: 5 better, 6 same, 4 worse, which is within noise for 15 reque
 
 **Headline for the report:** across 15 held-out requests and 5 held-out seeds the agent never invents a title, never violates a hard constraint, and never repeats a pick; the baseline invents 82-87%. On constrained requests v5 is flat against v1; on open-ended recommendation it is more reliable.
 
+**v6 (Nov 28): no invented constraints.** Found in the web app, not on either benchmark: for "a complete korean manwha with op protagonist" qwen added `available_in: English` and Action/Adventure/Fantasy/Isekai, none of which the request names; the verifier enforced them and the run ended with 0 picks (plus 4 empty replies). Fix: `constraints.drop_unnamed` keeps a tag, release language or reading site only if the request names it. A test checks that all 40 benchmark answer keys survive it unchanged. Held-out benchmark rerun once (`results/benchmark_test_v6.jsonl`, agent only; baseline unchanged): satisfied 60% (same as v5), violated 0%, invented 0%, **extraction exact 73% -> 93%**. Per request: t06 0 -> 0.4, t13 0.6 -> 1.0 better; t04 0.8 -> 0 worse (ended on the empty-reply bug, not a wrong constraint). 47 tests.
+
+**v7 (Nov 28): recover tool calls Ollama drops.** Replaying the same failing request showed qwen's tool call was VALID JSON this time, and Ollama 0.40.6 still returned "" with no tool call (113 tokens generated). Fix in `llm.py`: when a tool request comes back empty although tokens were generated, ask again without the `tools` field, with the tool list in the system prompt in qwen's own `<tools>` wording; the model writes `<tool_call>{...}</tool_call>` as text, `agent.extract_tool_calls` reads it, and `parse_json` now closes a missing final bracket. Cached empty replies to tool requests are no longer replayed. The app shows "Ollama could not parse this tool call, so the harness asked again…". The failing request now gives 5 picks.
+Held-out benchmark rerun once (`results/benchmark_test_v7.jsonl`, agent only): **satisfied 75%** (v5/v6: 60%), **violated 3%**, invented 0%, extraction exact 93%, picks never returned 40% -> 23%, runs finished 5 -> 9 of 15. Availability requests: 84% satisfied (v5: 56%), 0% violated. Per request vs v6: 6 better (t04, t05, t09, t10, t11, t12), 2 worse (t07 0.6 -> 0.4, t13 1.0 -> 0.6). The 3% violation is t13 "A finished Japanese music manga": the extractor dropped "completed" (same cached extraction as v6, where the picks happened to be completed), so 2 ongoing series passed. Found on the held-out set: documented, NOT fixed. Hide-and-recover was not rerun with v6/v7. 49 tests.
+
 **Blind rating (Nov 23)**, `blind_rating.py`, `results/blind_ratings.json`: I rated all 37 real series from the held-out picks, without knowing the system. Agent: 30 series, 18 rated 4-5, average 3.57. Baseline: 7 real series, all famous hits rated 4-5 (average 4.57), plus 41 invented picks (average 0.67 counting those as unreadable). Honest reading: the baseline's few real picks are safe popular titles; the agent finds more series I'd read (18 vs 7) and never invents. One rater, one list.
 
 Points that make the project different (for the report): code-enforced verification; joined MangaDex + AniList data; a constraint benchmark with a held-out set; measured against a plain-LLM baseline with the same model; small local model.
@@ -152,13 +157,14 @@ Points that make the project different (for the report): code-enforced verificat
 - Ollama sometimes stops responding during long runs ("cannot reach"); restart the app and rerun the same command (runs are resumable).
 
 ## Live demo (pre-run Nov 23, cached)
-Start Ollama, then `.venv\Scripts\streamlit run app.py`. Keep the sidebar defaults
+Double-click `start_app.bat` (starts Ollama if needed, opens the app; added Nov 28). Keep the sidebar defaults
 (Local model, 5 picks, critic on, `reading_list.json`) or the cache is not used.
 Type the request exactly as below:
 1. `Completed Korean monster or dungeon manhwa without harem`: 5 picks, 5 steps. Shows code adding a constraint tag, the critic dropping a pick for a real disliked tag (Video Games), and code overruling 2 critic rejections without evidence.
 2. `Any completed Chinese manhua about martial arts?`: 5 picks; shows recovery from an empty (broken-JSON) reply.
 3. `Something funny like Grand Blue Dreaming`: 5 picks, 7 steps (open-ended, uses get_similar).
 4. `Fantasy manhwa I can read officially in English`: 5 picks, 4 steps (availability constraint).
+"My taste" tab (added Nov 28): shows the reading list and liked/disliked tags; rate a series or type feedback ("less romance, more horror"). **Show it AFTER the recommendation demos:** a rating or feedback changes `reading_list.json` / `profile.json`, which are part of the agent's prompt, so the cached demo requests would then run fresh (slow, different picks). Undo afterwards: `git checkout reading_list.json` and delete `profile.json`.
 Backup slide, not live: `A completed Korean action manhwa with no romance, under 150 chapters` gave 0 picks (step cap), but its trace shows the verifier rejecting 12 wrong candidates (Solo Leveling 200 chapters, Kill the Hero 153, ongoing or non-Korean series). A plain chatbot would have listed them.
 
 ## Open items (in order)

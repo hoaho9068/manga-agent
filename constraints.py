@@ -54,7 +54,42 @@ def extract_constraints(request, llm):
         constraints, warnings = {}, ["could not read constraints from the model's reply"]
     else:
         constraints, warnings = validate(parsed)
+        constraints = drop_unnamed(request, constraints, warnings)
     return add_named_tags(request, constraints, warnings)
+
+
+# ---------------------------------------------------------------- code check: nothing invented
+# Found in the web app (Nov 28), not on either benchmark: for "a complete korean
+# manwha with op protagonist" qwen2.5:7b added "available in English" and four
+# genres (Action, Adventure, Fantasy, Isekai) that the request never names. The
+# verifier then enforced them as hard rules, and the run ended with 0 picks.
+# Rule: a tag, release language or reading site is a HARD constraint only if the
+# request names it. (Checked: all 40 benchmark answer keys name theirs.)
+
+def _squash(text):
+    """'MANGA Plus' -> 'mangaplus', for matching site names written with or without spaces."""
+    return "".join(_words(text))
+
+
+def drop_unnamed(request, constraints, warnings):
+    named_tags = tag_mentions(request)
+    words, squashed = set(_words(request)), _squash(request)
+    out = dict(constraints)
+    for field in ("include_tags", "exclude_tags"):
+        kept = [t for t in out.get(field, []) if t in named_tags]
+        for tag in out.get(field, []):
+            if tag not in named_tags:
+                warnings.append(f"dropped {tag!r} from {field}: the request does not name it")
+        out[field] = kept
+    checks = {"available_in": lambda lang: lang.lower() in words,
+              "read_on": lambda site: _squash(site) in squashed}
+    for field, is_named in checks.items():
+        kept = [v for v in out.get(field, []) if is_named(v)]
+        for value in out.get(field, []):
+            if not is_named(value):
+                warnings.append(f"dropped {value!r} from {field}: the request does not name it")
+        out[field] = kept
+    return {k: v for k, v in out.items() if v not in ([], None)}
 
 
 # ---------------------------------------------------------------- code check on tags
